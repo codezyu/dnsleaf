@@ -57,6 +57,11 @@ theme("ocean", "鲸蓝")
 def has_text(xml, label):
     return any(label in node.get("text", "") for node in ET.parse(xml).iter("node"))
 
+# Add a query outside the blocked rule. Upstream reachability is not required.
+normal = bytes.fromhex("432101000001000000000000") + b"\x05other\x07dnsleaf\x07invalid\x00\x00\x01\x00\x01"
+payload = base64.b64encode(normal).decode()
+shell(f"(echo {payload} | base64 -d; sleep 1) | timeout 6 nc -u 10.215.173.2 53 | base64")
+time.sleep(1)
 tap("diagnostics/ocean.xml", "查询日志")
 tap(dump("queries"), "分析日志")
 page = dump("analysis")
@@ -66,7 +71,8 @@ with open("diagnostics/analysis.png", "wb") as f:
     subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=f, check=True)
 tap(page, "查看摘要")
 preview = dump("preview")
-assert has_text(preview, "test.dnsleaf.invalid") and has_text(preview, "本地拦截")
+assert has_text(preview, "other.dnsleaf.invalid")
+assert not has_text(preview, "test.dnsleaf.invalid") and not has_text(preview, "本地拦截")
 tap(preview, "关闭")
 tap(dump("after-preview"), "规则")
 rules = dump("rules")

@@ -164,7 +164,10 @@ class Main : Activity() {
         head.add(label(if (tab == 0) "  " + getString(R.string.app_name) else "  " + titles[tab], 23, ink, true), 60, 0, 1f)
         if (tab == 0) head.add(button("设置", paper) { appSettings() }, 48, 58)
         if (tab == 3) head.add(button("AI 设置", paper) { settings() }, 48, 90)
-        else if (tab == 1) head.add(button("分析日志", paper) { showTab(3, options = true) }, 48, 94)
+        else if (tab == 1) head.add(button("分析日志", paper) {
+            if (onlyBlocked) Toast.makeText(this, "已拦截的记录不参与分析，请取消「仅拦截」", Toast.LENGTH_SHORT).show()
+            else showTab(3, options = true)
+        }, 48, 94)
         else head.add(button("＋ 添加规则", paper) { editor() }, 48, 104)
         body.add(head)
         if (tab == 3) {
@@ -686,10 +689,10 @@ class Main : Activity() {
             listOf("OpenCode Go · 分析", "DeepSeek · 联网分析"))
         service.setSelection(aiPrefs.getInt("provider", 0))
         card.add(service, 48)
-        val scope = listOfNotNull(search.takeIf { it.isNotEmpty() }?.let { "搜索「$it」" },
-            if (onlyBlocked) "仅拦截" else null).joinToString(" · ")
+        val scope = if (search.isBlank()) "" else "搜索「$search」"
         val info = label("正在读取日志…", 19, ink, true)
         card.add(info, gap = 8)
+        card.add(label("已排除拦截记录和当前规则拦截的域名", 13, muted), gap = 4)
         val full = CheckBox(this).apply {
             text = "全量分析近 24 小时日志"
             setTextColor(ink)
@@ -701,8 +704,7 @@ class Main : Activity() {
             val token = ++revision
             snapshot = null
             info.text = "正在读取日志…"
-            store.load(if (allLogs) "" else search, !allLogs && onlyBlocked, if (allLogs) -1 else store.logLimit) { data ->
-                val logs = LogInput.from(data.rows, store::origin)
+            store.loadAnalysis(search, allLogs) { logs ->
                 runOnUiThread {
                     if (isDestroyed || token != revision || tab != 3) return@runOnUiThread
                     snapshot = logs
@@ -740,7 +742,7 @@ class Main : Activity() {
             if (busy) return@button
             val logs = snapshot ?: return@button
             if (logs.count == 0) {
-                Toast.makeText(this, "请先开启防护并产生查询，再刷新日志", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "没有可分析的未拦截记录", Toast.LENGTH_SHORT).show()
                 return@button
             }
             val deep = service.selectedItemPosition == 1

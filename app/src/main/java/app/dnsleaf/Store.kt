@@ -76,22 +76,38 @@ class Store private constructor(private val ctx: Context) : SQLiteOpenHelper(ctx
     private fun android.database.Cursor.lookup() = Lookup(getLong(0), getString(1), getInt(2),
         getInt(3), getInt(4) != 0, getInt(5))
 
-    // Apply the limit after removing known pairs so that busy apps do not hide new domains.
-    fun unseen(since: Long): List<Lookup> {
-        val start = maxOf(since, System.currentTimeMillis() - 86400000L)
+    // Recheck the current rules too: a previously allowed host may now be blocked.
+    // Filter before counting toward the user's limit, without changing the raw log.
+    fun analysisRows(search: String, limit: Int, since: Long? = null): List<Lookup> {
+        val start = maxOf(since ?: 0, System.currentTimeMillis() - 86400000L)
+        val delta = if (since == null) "" else
+            "AND NOT EXISTS (SELECT 1 FROM analyzed a WHERE a.uid=r.uid AND a.host=r.host)"
+        val order = if (since == null) "DESC" else "ASC"
         val rows = mutableListOf<Lookup>()
-        val limit = logLimit
+        val active = rules
         readableDatabase.rawQuery("""
-            SELECT r.* FROM requests r WHERE r.t >= ?
-            AND NOT EXISTS (SELECT 1 FROM analyzed a WHERE a.uid=r.uid AND a.host=r.host)
-            ORDER BY r.rowid ASC
-        """.trimIndent(), arrayOf(start.toString())).use { c ->
-            while (rows.size < limit && c.moveToNext()) {
+            SELECT r.* FROM requests r
+            WHERE r.t >= ? AND r.blocked = 0 AND instr(r.host, ?) > 0 $delta
+            ORDER BY r.rowid $order
+        """.trimIndent(), arrayOf(start.toString(), search)).use { c ->
+            while ((limit < 0 || rows.size < limit) && c.moveToNext()) {
                 val row = c.lookup()
-                if (!row.host.endsWith(".arpa") && runCatching { normalize(row.host) }.isSuccess) rows.add(row)
+                val host = runCatching { normalize(row.host) }.getOrNull() ?: continue
+                if (host.endsWith(".arpa")) continue
+                if (active.match(host, origin(row.uid).names)?.deny == true) continue
+                rows.add(row)
             }
         }
         return rows
+    }
+
+    fun unseen(since: Long) = analysisRows("", logLimit, since)
+
+    fun loadAnalysis(search: String, full: Boolean, callback: (LogInput) -> Unit) {
+        disk.execute {
+            val rows = analysisRows(if (full) "" else search, if (full) -1 else logLimit)
+            callback(LogInput.from(rows, ::origin))
+        }
     }
 
     fun markAnalyzed(input: LogInput, result: Analysis) {
