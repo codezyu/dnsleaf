@@ -107,8 +107,6 @@ class Main : Activity() {
         search = saved?.getString("search").orEmpty()
         onlyBlocked = saved?.getBoolean("onlyBlocked") ?: false
         showTab(saved?.getInt("tab") ?: if (intent.action == AnalysisService.OPEN_ANALYSIS) 3 else 0)
-        if (LeafVpn.state == LeafVpn.OFF && getSharedPreferences("vpn", MODE_PRIVATE).getBoolean("wanted", false))
-            startForegroundService(Intent(this, LeafVpn::class.java).setAction(LeafVpn.RESTORE))
     }
 
     override fun onSaveInstanceState(out: Bundle) {
@@ -130,6 +128,7 @@ class Main : Activity() {
 
     override fun onStart() {
         super.onStart()
+        (application as Baleen).restoreProtection()
         store.onChange = { ui.post(schedule) }
         ManualAnalysis.onChange = ::analysisChanged
         analysisChanged()
@@ -351,7 +350,7 @@ class Main : Activity() {
         panel.add(subtitle, gap = 6)
         power = button("", accent, palette.onAccent) {
             when (LeafVpn.state) {
-                LeafVpn.OFF, LeafVpn.CONSENT, "启动失败" -> connect()
+                LeafVpn.OFF, LeafVpn.CONSENT -> connect()
                 else -> stopVpn()
             }
         }
@@ -486,6 +485,8 @@ class Main : Activity() {
             showProtection(state == LeafVpn.ON)
             stateText.text = state
             subtitle.text = when {
+                state == LeafVpn.RECOVERING -> "正在重新建立本地 DNS 连接"
+                state == LeafVpn.REVOKED -> "正在确认是否有其他 VPN 接管"
                 state == LeafVpn.PAUSED -> "其他 VPN 正在使用，断开后尝试恢复"
                 state == LeafVpn.CONSENT -> "系统需要再次确认本地 VPN 权限"
                 state == LeafVpn.ON && LeafVpn.privateDns -> "指定的私人 DNS 可能绕过本地规则"
@@ -493,12 +494,12 @@ class Main : Activity() {
                 else -> "使用本地 VPN 拦截域名，记录保存在手机上"
             }
             power.text = when (state) {
-                LeafVpn.ON -> "停止防护"
+                LeafVpn.ON, LeafVpn.RECOVERING, LeafVpn.REVOKED -> "停止防护"
                 LeafVpn.PAUSED -> "停止等待"
                 LeafVpn.CONSENT -> "重新授权"
                 else -> "开启防护"
             }
-            status.visibility = if (state == LeafVpn.CONSENT || state == "启动失败") View.VISIBLE else View.GONE
+            status.visibility = if (state == LeafVpn.CONSENT) View.VISIBLE else View.GONE
             ruleCount.text = store.rules.entries.count { it.enabled }.toString()
         }
         val limit = if (tab == 0) 12 else store.logLimit

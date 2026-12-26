@@ -82,7 +82,40 @@ active = dump("returned")
 assert has_text(active, "停止防护")
 with open("diagnostics/active.png", "wb") as f:
     subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=f, check=True)
-tap(active, "停止防护")
+# A separate test APK owns this VPN. Wait long enough to catch any competing retry.
+def addresses():
+    return shell("ip -4 addr show").decode()
+
+def wait_for_tunnel(address):
+    for _ in range(30):
+        if address in addresses():
+            return
+        time.sleep(.5)
+    raise AssertionError((address, addresses()))
+
+def probe():
+    packet = shell("sh /data/local/tmp/baleen-probe.sh")
+    assert len(packet) >= 12 and packet[3] & 15 == 3, packet
+
+shell("appops set app.dnsleaf.test ACTIVATE_VPN allow")
+shell("am start -W -n app.dnsleaf.test/.SwitchActivity")
+wait_for_tunnel("10.233.16.1")
+time.sleep(5)
+assert "10.233.16.1" in addresses() and "10.215.173.1" not in addresses()
+shell("am force-stop app.dnsleaf.test")
+wait_for_tunnel("10.215.173.1")
+probe()
+print("Baleen yielded to a second VPN and restored DNS when it left")
+
+# An update starts the application through its manifest receiver, with no UI.
+shell("input keyevent KEYCODE_HOME")
+subprocess.run(["adb", "install", "-r", "-t", "Baleen-debug.apk"], timeout=45, check=True)
+wait_for_tunnel("10.215.173.1")
+probe()
+print("Restored DNS from the saved preference before opening Main")
+shell("am start -W -n app.dnsleaf/.Main")
+time.sleep(1)
+tap(dump("restored"), "停止防护")
 time.sleep(1)
 assert has_text(dump("stopped"), "开启防护")
 with open("diagnostics/stopped.png", "wb") as f:

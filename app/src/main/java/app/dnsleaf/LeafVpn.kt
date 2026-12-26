@@ -37,30 +37,53 @@ import java.util.concurrent.TimeUnit
 class LeafVpn : VpnService() {
     private val main = Handler(Looper.getMainLooper())
     private val store by lazy { Store.get(this) }
-    private val prefs by lazy { getSharedPreferences("vpn", MODE_PRIVATE) }
-    private val other = mutableSetOf<Network>()
-    private var wanted = false
+    private val app get() = application as Baleen
+    private var running = false
     private var generation = 0
+    private var retryDelay = INITIAL_DELAY
+    private var revoking = false
     private val retry = Runnable { resumeIfFree() }
+    private val finishRevoke = Runnable {
+        if (running && revoking) {
+            if (otherVpnPresent()) pauseForOther() else closeVpn()
+        }
+    }
+    private val other = mutableSetOf<Network>()
     private val watcher = object : ConnectivityManager.NetworkCallback() {
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
             if (caps.ownerUid == android.os.Process.myUid()) return
             other.add(network)
-            main.removeCallbacks(retry)
-            if (wanted && tun == null) status(PAUSED)
+            if (running && (revoking || tun == null)) pauseForOther()
         }
 
         override fun onLost(network: Network) {
-            if (other.remove(network) && other.isEmpty() && wanted && tun == null) {
-                main.postDelayed(retry, 800)
+            if (other.remove(network) && other.isEmpty() && running && tun == null && app.wanted) {
+                scheduleRecovery(INITIAL_DELAY)
             }
         }
+    }
+
+    // VpnService.prepare can switch the prepared VPN. Check the network snapshot as
+    // well as callbacks so process startup cannot race the initial VPN notification.
+    @Suppress("DEPRECATION")
+    private fun otherVpnPresent(): Boolean = other.isNotEmpty() || connectivity.allNetworks.any { network ->
+        val caps = connectivity.getNetworkCapabilities(network)
+        caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+            caps.ownerUid != android.os.Process.myUid()
+    }
+
+    private fun pauseForOther() {
+        main.removeCallbacks(retry)
+        main.removeCallbacks(finishRevoke)
+        revoking = false
+        app.wanted = true
+        status(PAUSED)
     }
 
     private fun status(text: String) {
         state = text
         store.onChange?.invoke()
-        if (wanted) startForeground(7, notification(text))
+        if (running) startForeground(7, notification(text))
     }
 
     private fun notification(text: String): Notification {
@@ -71,18 +94,37 @@ class LeafVpn : VpnService() {
             .setContentText(if (text == ON) "仅接管系统 DNS 查询" else "点按查看防护状态").build()
     }
 
+    private fun scheduleRecovery(delay: Long) {
+        if (!running || !app.wanted || revoking) return
+        main.removeCallbacks(retry)
+        status(RECOVERING)
+        main.postDelayed(retry, delay)
+    }
+
+    private fun recoverAfterFailure() {
+        shutdown()
+        if (otherVpnPresent()) {
+            pauseForOther()
+        } else {
+            scheduleRecovery(retryDelay)
+            retryDelay = (retryDelay * 2).coerceAtMost(60_000L)
+        }
+    }
+
     private fun resumeIfFree() {
-        if (!wanted || tun != null) return
-        if (other.isNotEmpty()) { status(PAUSED); return }
+        if (!running || !app.wanted || revoking || tun != null) return
+        if (otherVpnPresent()) { pauseForOther(); return }
         if (prepare(this) != null) { status(CONSENT); return }
-        if (!establish()) { status("启动失败"); return }
+        if (!establish()) { recoverAfterFailure(); return }
         status(ON)
     }
 
     private fun closeVpn() {
-        wanted = false
-        prefs.edit().putBoolean("wanted", false).apply()
+        running = false
+        revoking = false
+        app.wanted = false
         main.removeCallbacks(retry)
+        main.removeCallbacks(finishRevoke)
         shutdown()
         status(OFF)
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -146,15 +188,24 @@ class LeafVpn : VpnService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
+        app.starting = false
+        val restore = intent == null || intent.action == RESTORE
+        if (intent?.action == ACTION_STOP || (restore && !app.wanted && !revoking)) {
             closeVpn()
             return START_NOT_STICKY
         }
-        wanted = true
-        prefs.edit().putBoolean("wanted", true).apply()
-        status(if (tun == null) "正在启动" else ON)
-        if (intent == null || intent.action == RESTORE) main.postDelayed(retry, 1200)
-        else resumeIfFree()
+        if (restore && running) return START_STICKY
+        running = true
+        revoking = false
+        main.removeCallbacks(finishRevoke)
+        main.removeCallbacks(retry)
+        if (!restore) app.wanted = true
+        if (tun != null) status(ON)
+        else if (restore) scheduleRecovery(INITIAL_DELAY)
+        else {
+            status("正在启动")
+            resumeIfFree()
+        }
         return START_STICKY
     }
 
@@ -176,6 +227,7 @@ class LeafVpn : VpnService() {
         output = FileOutputStream(fd.fileDescriptor)
         val input = FileInputStream(fd.fileDescriptor)
         val epoch = ++generation
+        val establishedAt = SystemClock.elapsedRealtime()
         val sink = output!!
         val tcp = DnsTcp(SystemClock::elapsedRealtime, { writePacket(sink, it) }, ::answerTcp)
         tcpEndpoint = tcp
@@ -185,7 +237,13 @@ class LeafVpn : VpnService() {
             try {
                 readLoop(input, tcp, sink, timer)
             } finally {
-                main.post { if (epoch == generation && wanted) closeVpn() }
+                main.post {
+                    // An intentional close invalidates the epoch before closing the descriptor.
+                    if (epoch == generation && running && app.wanted) {
+                        if (SystemClock.elapsedRealtime() - establishedAt > 30_000L) retryDelay = INITIAL_DELAY
+                        recoverAfterFailure()
+                    }
+                }
             }
         }, "leaf-dns").apply { start() }
         return true
@@ -333,23 +391,32 @@ class LeafVpn : VpnService() {
 
     override fun onRevoke() {
         main.post {
-            if (!wanted) return@post
+            if (!running) return@post
+            main.removeCallbacks(retry)
             shutdown()
-            status(PAUSED)
-            // A replacement VPN can appear just after onRevoke. Do not fight a manual disconnect.
-            main.postDelayed({ if (wanted && tun == null && other.isEmpty() && state == PAUSED)
-                status(CONSENT) }, 4000)
+            // Android may notify revocation before the replacement VPN is registered.
+            // Until takeover is confirmed, respect a possible manual system disconnect.
+            if (otherVpnPresent()) {
+                pauseForOther()
+            } else {
+                revoking = true
+                app.wanted = false
+                status(REVOKED)
+                main.removeCallbacks(finishRevoke)
+                main.postDelayed(finishRevoke, 4000L)
+            }
         }
     }
 
     override fun onDestroy() {
-        wanted = false
+        running = false
         main.removeCallbacksAndMessages(null)
         shutdown()
         runCatching { connectivity.unregisterNetworkCallback(networkCallback) }
         runCatching { connectivity.unregisterNetworkCallback(watcher) }
         pool.shutdownNow()
         status(OFF)
+        app.serviceEnded()
         super.onDestroy()
     }
 
@@ -365,6 +432,9 @@ class LeafVpn : VpnService() {
     companion object {
         const val ACTION_STOP = "app.dnsleaf.STOP"
         const val RESTORE = "app.dnsleaf.RESTORE"
+        private const val INITIAL_DELAY = 1200L
+        const val RECOVERING = "正在恢复防护"
+        const val REVOKED = "VPN 已断开"
         const val OFF = "未开启"
         const val ON = "防护中"
         const val PAUSED = "等待其他 VPN 断开"
