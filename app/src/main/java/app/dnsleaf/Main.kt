@@ -39,7 +39,9 @@ class Main : Activity() {
     private lateinit var list: ListView
     private lateinit var stateText: TextView
     private lateinit var subtitle: TextView
+    private lateinit var panel: LinearLayout
     private lateinit var power: TextView
+    private var raised: Boolean? = null
     private lateinit var total: TextView
     private lateinit var denied: TextView
     private lateinit var ruleCount: TextView
@@ -96,13 +98,14 @@ class Main : Activity() {
             v.setPadding(area.left, area.top, area.right, area.bottom)
             insets
         }
-        body = box().apply { pad(18, 0) }
+        body = box().apply { pad(18, 0); clipToPadding = false }
         nav = box(true).apply { pad(12, 8); setBackgroundColor(surface) }
         root.add(body, 0, -1, 1f)
         root.add(nav, 66)
         setContentView(root)
         window.insetsController?.setSystemBarsAppearance(if (palette.dark) 0 else 24, 24)
-        draft = saved?.getString("draft").orEmpty()
+        search = saved?.getString("search").orEmpty()
+        onlyBlocked = saved?.getBoolean("onlyBlocked") ?: false
         showTab(saved?.getInt("tab") ?: 0)
         if (LeafVpn.state == LeafVpn.OFF && getSharedPreferences("vpn", MODE_PRIVATE).getBoolean("wanted", false))
             startForegroundService(Intent(this, LeafVpn::class.java).setAction(LeafVpn.RESTORE))
@@ -110,7 +113,8 @@ class Main : Activity() {
 
     override fun onSaveInstanceState(out: Bundle) {
         out.putInt("tab", tab)
-        out.putString("draft", draft)
+        out.putString("search", search)
+        out.putBoolean("onlyBlocked", onlyBlocked)
         super.onSaveInstanceState(out)
     }
     override fun onStart() {
@@ -131,7 +135,10 @@ class Main : Activity() {
         val titles = listOf("概览", "查询日志", "规则", "AI 分析")
         for ((i, title) in titles.withIndex()) {
             nav.add(button(title, if (tab == i) tint else surface, if (tab == i) accent else muted) {
-                if (tab != i) { search = ""; onlyBlocked = false; showTab(i) }
+                if (tab != i) {
+                    if (tab !in listOf(1, 3) || i !in listOf(1, 3)) { search = ""; onlyBlocked = false }
+                    showTab(i)
+                }
             }, 48, 0, 1f)
         }
         val head = box(true)
@@ -143,6 +150,7 @@ class Main : Activity() {
         head.add(label(if (tab == 0) "  " + getString(R.string.app_name) else "  " + titles[tab], 23, ink, true), 60, 0, 1f)
         if (tab == 0) head.add(button("配色", paper) { choosePalette() }, 48, 58)
         if (tab == 3) head.add(button("AI 设置", paper) { settings() }, 48, 90)
+        else if (tab == 1) head.add(button("分析日志", paper) { showTab(3) }, 48, 94)
         else head.add(button("＋ 添加规则", paper) { editor() }, 48, 104)
         body.add(head)
         if (tab == 3) { revision++; analyzePage(); return }
@@ -150,7 +158,6 @@ class Main : Activity() {
             0 -> overview()
             1 -> filters()
             2 -> {
-                body.add(button("填入小米安装器域名") { editor(seed = "api.installer.xiaomi.com") }, 48)
                 body.add(label("点按规则编辑或删除，开关可临时停用", 13, muted), 40)
             }
         }
@@ -203,7 +210,12 @@ class Main : Activity() {
     }
 
     private fun overview() {
-        val panel = box().apply { round(palette.hero, 24); pad(19, 18) }
+        raised = null
+        panel = box().apply {
+            pad(19, 18)
+            outlineSpotShadowColor = accent
+            outlineAmbientShadowColor = accent
+        }
         stateText = label("", 25, palette.heading, true)
         subtitle = label("", 14, muted)
         panel.add(stateText)
@@ -217,7 +229,7 @@ class Main : Activity() {
         panel.add(power, 48, gap = 16)
         status = button("停止等待", palette.hero, accent) { stopVpn() }
         panel.add(status, 42)
-        body.add(panel, gap = 6)
+        body.add(panel, gap = 10)
         val metrics = box(true).apply { round(surface); pad(4, 14) }
         fun metric(title: String, color: Int, dest: Int): TextView {
             val stack = box()
@@ -236,6 +248,27 @@ class Main : Activity() {
         logHead.add(label("最近查询", 18, ink, true), 48, 0, 1f)
         logHead.add(button("查看全部 ›", paper) { showTab(1) }, 48, 90)
         body.add(logHead, gap = 5)
+    }
+
+    private fun showProtection(active: Boolean) {
+        if (raised == active) return
+        val animate = raised != null
+        raised = active
+        val card = if (active) palette.activeCard else surface
+        panel.round(card, 24)
+        status.round(card, 12)
+        stateText.setTextColor(if (active) palette.heading else muted)
+        power.round(if (active) palette.activeButton else tint, 14)
+        power.setTextColor(if (active) palette.onAccent else accent)
+        val lift = if (active) -dp(4).toFloat() else 0f
+        val depth = if (active) dp(9).toFloat() else 0f
+        panel.animate().cancel()
+        if (animate) {
+            panel.animate().translationY(lift).z(depth).setDuration(220).start()
+        } else {
+            panel.translationY = lift
+            panel.z = depth
+        }
     }
 
     private fun filters() {
@@ -289,6 +322,7 @@ class Main : Activity() {
         }
         if (tab == 0) {
             val state = LeafVpn.state
+            showProtection(state == LeafVpn.ON)
             stateText.text = state
             subtitle.text = when {
                 state == LeafVpn.PAUSED -> "其他 VPN 正在使用，断开后尝试恢复"
@@ -401,7 +435,7 @@ class Main : Activity() {
 
     private val keys by lazy { Keys(this) }
     private val aiPrefs by lazy { getSharedPreferences("analysis", MODE_PRIVATE) }
-    private var draft = ""
+    private var analyzed = emptyMap<String, DomainQueries>()
     private var busy = false
     private var report: Analysis? = null
     private var reportTitle = ""
@@ -428,7 +462,7 @@ class Main : Activity() {
         val deep = secret("DeepSeek · deepseek-flash", "deep")
         form.add(label("密钥仅在本机加密保存，清空后保存即可删除。", 13, muted), gap = 8)
         form.add(label("分析提示词", 15, ink, true), gap = 14)
-        val prompt = input("输入你的分析要求", aiPrefs.getString("prompt", null) ?: Analyst.DEFAULT_PROMPT)
+        val prompt = input("输入你的分析要求", Analyst.prompt(aiPrefs.getString("prompt", null)))
         prompt.setSingleLine(false)
         prompt.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
         prompt.minLines = 4
@@ -445,7 +479,7 @@ class Main : Activity() {
                 keys.save("go", go.text.toString())
                 keys.save("deep", deep.text.toString())
                 keys.model = model.text.toString()
-                aiPrefs.edit().putString("prompt", prompt.text.toString().trim().ifEmpty { Analyst.DEFAULT_PROMPT }).apply()
+                aiPrefs.edit().putString("prompt", prompt.text.toString().trim().ifEmpty { null }).apply()
             }.onSuccess {
                 dialog.dismiss()
                 Toast.makeText(this, "设置已保存", Toast.LENGTH_SHORT).show()
@@ -463,62 +497,66 @@ class Main : Activity() {
             listOf("OpenCode Go · 分析", "DeepSeek · 联网分析"))
         service.setSelection(aiPrefs.getInt("provider", 0))
         card.add(service, 48)
-        val edit = input("每行一个域名，也可从最近的日志中填入", draft)
-        edit.setSingleLine(false)
-        edit.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        edit.minLines = 3
-        edit.maxLines = 7
-        edit.gravity = Gravity.TOP
-        edit.addTextChangedListener(object : android.text.TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun afterTextChanged(s: android.text.Editable?) { draft = s.toString() }
-            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-        })
-        card.add(edit, gap = 6)
-        card.add(button("从日志选取域名") {
-            store.load("", false) { snapshot ->
+        val scope = listOfNotNull(search.takeIf { it.isNotEmpty() }?.let { "搜索「$it」" },
+            if (onlyBlocked) "仅拦截" else null).joinToString(" · ")
+        val info = label("正在读取日志…", 19, ink, true)
+        card.add(info, gap = 8)
+        card.add(label("近 24 小时 · 最新 200 条" + if (scope.isEmpty()) "" else " · $scope", 13, muted), gap = 4)
+        var snapshot: LogInput? = null
+        fun readLogs() {
+            val token = ++revision
+            snapshot = null
+            info.text = "正在读取日志…"
+            store.load(search, onlyBlocked) { data ->
+                val logs = LogInput.from(data.rows, store::origin)
                 runOnUiThread {
-                    if (isDestroyed || tab != 3) return@runOnUiThread
-                    val names = snapshot.rows.map { it.host }.distinct().filter {
-                        !it.endsWith(".arpa") && store.rules.match(it, emptyList()) == null &&
-                            runCatching { normalize(it) }.isSuccess
-                    }.toTypedArray()
-                    if (names.isEmpty()) {
-                        Toast.makeText(this, "近期没有未设置规则的域名", Toast.LENGTH_SHORT).show()
-                        return@runOnUiThread
-                    }
-                    val picked = BooleanArray(names.size)
-                    AlertDialog.Builder(this).setTitle("选择待分析的域名")
-                        .setMultiChoiceItems(names, picked) { _, index, selected -> picked[index] = selected }
-                        .setPositiveButton("加入列表") { _, _ ->
-                            edit.setText((draft.lines() + names.filterIndexed { i, _ -> picked[i] })
-                                .filter { it.isNotBlank() }.distinct().joinToString("\n"))
-                        }.setNegativeButton("取消", null).show()
+                    if (isDestroyed || token != revision || tab != 3) return@runOnUiThread
+                    snapshot = logs
+                    info.text = if (logs.count == 0) "暂无可分析的日志"
+                        else "${logs.count} 条查询 · ${logs.names.size} 个域名"
                 }
             }
-        }, 46, gap = 8)
-        card.add(label("仅将上方域名和提示词发送给选定服务，可能消耗额度。建议仅供参考，不会自动拦截。", 13, muted), gap = 10)
-        runButton = button("开始分析", accent, palette.onAccent) {
+        }
+        val controls = box(true)
+        controls.add(button("查看摘要") {
+            val logs = snapshot ?: return@button
+            if (logs.count == 0) return@button
+            val preview = logs.domains.joinToString("\n\n") { domain ->
+                domain.domain + "\n" + domain.apps.joinToString("\n") { app ->
+                    val details = (app.types.entries + app.outcomes.entries).joinToString(" · ") { "${it.key} × ${it.value}" }
+                    "${app.label} · ${app.count} 次\n${app.first} — ${app.last}\n$details"
+                }
+            }
+            AlertDialog.Builder(this).setTitle("待发送的日志摘要").setMessage(preview)
+                .setPositiveButton("关闭", null).show()
+        }, 44, 0, 1f)
+        controls.add(button("刷新日志", surface) { if (!busy) readLogs() }, 44, 0, 1f)
+        card.add(controls, gap = 12)
+        card.add(label("点击分析会把域名、应用名称、次数、时间、查询类型、结果和提示词发送给所选服务，可能消耗额度。", 13, muted), gap = 12)
+        readLogs()
+        runButton = button("开始分析日志", accent, palette.onAccent) {
             if (busy) return@button
+            val logs = snapshot ?: return@button
+            if (logs.count == 0) {
+                Toast.makeText(this, "请先开启防护并产生查询，再刷新日志", Toast.LENGTH_SHORT).show()
+                return@button
+            }
             val deep = service.selectedItemPosition == 1
             val mode = if (deep) "deep" else "go"
             aiPrefs.edit().putInt("provider", service.selectedItemPosition).apply()
-            val names = runCatching {
-                draft.lines().filter { it.isNotBlank() }.map(::normalize).distinct()
-            }.getOrNull()
-            if (names.isNullOrEmpty()) { edit.error = "请每行填写一个完整域名"; return@button }
             val key = runCatching { keys.read(mode) }.getOrNull()
             if (key.isNullOrBlank()) { settings(); return@button }
             val model = keys.model
-            val prompt = aiPrefs.getString("prompt", null) ?: Analyst.DEFAULT_PROMPT
+            val prompt = Analyst.prompt(aiPrefs.getString("prompt", null))
             busy = true
             selection.clear()
             failure = ""
             report = null
+            analyzed = logs.domains.associateBy { it.domain }
             reportTitle = if (deep) "DeepSeek" else "OpenCode Go · $model"
             results()
             Thread {
-                val result = runCatching { Analyst.run(deep, names, key, model, prompt) }
+                val result = runCatching { Analyst.run(deep, logs, key, model, prompt) }
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
                     busy = false
@@ -543,10 +581,10 @@ class Main : Activity() {
     private fun results() {
         responseBox.removeAllViews()
         runButton.isEnabled = !busy
-        runButton.text = if (busy) "正在分析…" else "开始分析"
+        runButton.text = if (busy) "正在分析…" else "开始分析日志"
         if (failure.isNotEmpty()) responseBox.add(label(failure, 14, alert))
         val analysis = report ?: return
-        responseBox.add(label(reportTitle, 16, ink, true))
+        responseBox.add(label("$reportTitle · ${analyzed.size} 个域名", 16, ink, true))
         if (reportTitle == "DeepSeek") responseBox.add(label(
             if (analysis.searched) "已联网检索 · ${analysis.sources.size} 条来源" else "未检测到联网搜索记录",
             13, muted), gap = 4)
@@ -558,6 +596,7 @@ class Main : Activity() {
                 setOnCheckedChangeListener { _, on -> if (on) selection.add(item.domain) else selection.remove(item.domain) }
             }
             card.add(check)
+            analyzed[item.domain]?.let { card.add(label(it.summary, 13, muted), gap = 3) }
             card.add(label(item.action, 14, if (item.action == "建议拦截") alert else accent, true), gap = 4)
             card.add(label(item.reason, 14, muted), gap = 5)
             responseBox.add(card, gap = 8)

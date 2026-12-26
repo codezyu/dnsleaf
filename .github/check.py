@@ -50,3 +50,31 @@ def theme(name, title):
 
 theme("night", "深海冰蓝")
 theme("ocean", "鲸蓝")
+
+def has_text(xml, label):
+    return any(label in node.get("text", "") for node in ET.parse(xml).iter("node"))
+
+tap("diagnostics/ocean.xml", "查询日志")
+tap(dump("queries"), "分析日志")
+page = dump("analysis")
+assert has_text(page, "开始分析日志") and has_text(page, "个域名")
+assert not has_text(page, "从日志选取域名")
+with open("diagnostics/analysis.png", "wb") as f:
+    subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=f, check=True)
+tap(page, "查看摘要")
+preview = dump("preview")
+assert has_text(preview, "test.dnsleaf.invalid") and has_text(preview, "本地拦截")
+tap(preview, "关闭")
+tap(dump("after-preview"), "规则")
+rules = dump("rules")
+assert not has_text(rules, "小米安装器")
+tap(rules, "概览")
+active = dump("returned")
+assert has_text(active, "停止防护")
+with open("diagnostics/active.png", "wb") as f:
+    subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=f, check=True)
+tap(active, "停止防护")
+time.sleep(1)
+assert has_text(dump("stopped"), "开启防护")
+with open("diagnostics/stopped.png", "wb") as f:
+    subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=f, check=True)

@@ -57,5 +57,5 @@ adb exec-out screencap -p >diagnostics/overview.png
 adb shell uiautomator dump /sdcard/start.xml
 adb pull /sdcard/start.xml diagnostics/start.xml
 python3 .github/check.py
-adb exec-out screencap -p >diagnostics/active.png
+cp diagnostics/active-before-stop.png diagnostics/active.png
 adb shell am force-stop app.dnsleaf
