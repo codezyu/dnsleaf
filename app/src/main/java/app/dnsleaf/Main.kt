@@ -148,7 +148,7 @@ class Main : Activity() {
             clipToOutline = true
         }, 34, 34)
         head.add(label(if (tab == 0) "  " + getString(R.string.app_name) else "  " + titles[tab], 23, ink, true), 60, 0, 1f)
-        if (tab == 0) head.add(button("配色", paper) { choosePalette() }, 48, 58)
+        if (tab == 0) head.add(button("设置", paper) { appSettings() }, 48, 58)
         if (tab == 3) head.add(button("AI 设置", paper) { settings() }, 48, 90)
         else if (tab == 1) head.add(button("分析日志", paper) { showTab(3) }, 48, 94)
         else head.add(button("＋ 添加规则", paper) { editor() }, 48, 104)
@@ -180,6 +180,82 @@ class Main : Activity() {
         frame.addView(list, -1, -1)
         body.add(frame, 0, -1, 1f)
         refreshPage()
+    }
+
+
+    private val updates by lazy { Updates(this) }
+
+    override fun onResume() {
+        super.onResume()
+        updates.resume()
+    }
+
+    override fun onPause() {
+        updates.pause()
+        super.onPause()
+    }
+
+    private fun appSettings() {
+        val panel = box().apply { pad(18, 12) }
+        val dialog = AlertDialog.Builder(this).setTitle("设置")
+            .setView(panel).setNegativeButton("关闭", null).create()
+        panel.add(button("配色") { dialog.dismiss(); choosePalette() }, 48)
+        panel.add(button("AI 设置") { dialog.dismiss(); settings() }, 48, gap = 8)
+        panel.add(label("蓝鲸 · Baleen    v${updates.installed}", 14, muted), gap = 20)
+        val check = button("检查更新", accent, palette.onAccent) {}
+        check.setOnClickListener {
+            val started = updates.check { release ->
+                check.isEnabled = true
+                check.text = "检查更新"
+                if (dialog.isShowing) {
+                    dialog.dismiss()
+                    releaseDetails(release)
+                }
+            }
+            if (started) {
+                check.isEnabled = false
+                check.text = "正在检查…"
+            }
+        }
+        panel.add(check, 48, gap = 8)
+        dialog.show()
+    }
+
+    private fun releaseDetails(release: Release?) {
+        val newer = release?.newerThan(updates.installed) == true
+        val title = when {
+            release == null -> "无法检查更新"
+            !newer -> "当前已是最新版本"
+            !release.hasApk -> "新版安装包暂未就绪"
+            else -> "发现新版本"
+        }
+        val panel = box().apply { pad(20, 12) }
+        val dialog = AlertDialog.Builder(this).setTitle(title)
+            .setView(ScrollView(this).apply { addView(panel) })
+            .setNegativeButton("关闭", null)
+            .setNeutralButton("查看发布页") { _, _ ->
+                val url = release?.page ?: "https://github.com/codezyu/dnsleaf/releases"
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
+                    .onFailure { Toast.makeText(this, "无法打开浏览器", Toast.LENGTH_SHORT).show() }
+            }.create()
+        panel.add(label("当前版本  v${updates.installed}", 15, ink, true))
+        if (release == null) {
+            panel.add(label("无法连接 GitHub，请稍后重试或查看发布页。", 14, muted), gap = 8)
+        } else {
+            panel.add(label("最新版本  ${release.tag}", 15, accent, true), gap = 4)
+            panel.add(label(release.notes.ifBlank { "暂无更新说明" }, 14, muted), gap = 12)
+            if (newer && release.hasApk) {
+                panel.add(button("GitHub 直链下载并安装", accent, palette.onAccent) {
+                    dialog.dismiss()
+                    updates.download(release, false)
+                }, 48, gap = 16)
+                panel.add(button("加速下载并安装 · GH-Proxy") {
+                    dialog.dismiss()
+                    updates.download(release, true)
+                }, 48, gap = 8)
+            }
+        }
+        dialog.show()
     }
 
     private fun choosePalette() {

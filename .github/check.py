@@ -39,7 +39,10 @@ def dump(name):
     return filename
 
 def theme(name, title):
-    tap(dump(name + "-home"), "配色")
+    tap(dump(name + "-home"), "设置")
+    settings = dump(name + "-settings")
+    assert "检查更新" in open(settings, encoding="utf8").read()
+    tap(settings, "配色")
     choices = dump(name + "-picker")
     tap(choices, title, "content-desc")
     time.sleep(1)
