@@ -50,7 +50,7 @@ class Keys(context: Context) {
 }
 
 data class Source(val title: String, val url: String)
-data class Finding(val domain: String, val action: String, val reason: String)
+data class Finding(val domain: String, val action: String, val reason: String, val returned: Boolean = true)
 data class Analysis(val rows: List<Finding>, val sources: List<Source>, val searched: Boolean)
 
 object Analyst {
@@ -84,7 +84,7 @@ object Analyst {
                 "keep" -> "建议保留"
                 else -> "待核实"
             }
-            Finding(name, action, row?.optString("reason")?.takeIf { it.isNotBlank() } ?: "未提供可靠结论")
+            Finding(name, action, row?.optString("reason")?.takeIf { it.isNotBlank() } ?: "未提供可靠结论", returned = row != null)
         }
         return Analysis(result, sources, calls.isNotEmpty() || citations.isNotEmpty())
     }

@@ -7,6 +7,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 data class AppQueries(
+    val uid: Int,
     val label: String,
     val count: Int,
     val first: String,
@@ -58,7 +59,7 @@ class LogInput(val domains: List<DomainQueries>) {
                             else -> "RCODE ${it.code}"
                         }
                     }.eachCount()
-                    AppQueries(label, queries.size,
+                    AppQueries(uid, label, queries.size,
                         clock.format(Instant.ofEpochMilli(queries.minOf { it.time })),
                         clock.format(Instant.ofEpochMilli(queries.maxOf { it.time })), types, outcomes)
                 }

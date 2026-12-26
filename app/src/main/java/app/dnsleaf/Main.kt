@@ -172,6 +172,7 @@ class Main : Activity() {
             ManualAnalysis.restore(this)
             lastShown = ManualAnalysis.report
             lastBusy = busy
+            if (options) scheduledView = null
             val current = report
             if (current != null && !options) resultPage(current) else analyzePage()
             return
@@ -594,10 +595,16 @@ class Main : Activity() {
     private val keys by lazy { Keys(this) }
     private val aiPrefs by lazy { getSharedPreferences("analysis", MODE_PRIVATE) }
     private val busy get() = ManualAnalysis.running
-    private val report get() = ManualAnalysis.report?.result
-    private val reportTitle get() = ManualAnalysis.report?.title.orEmpty()
+    private var scheduledView: Report? = null
+    private val shownReport get() = scheduledView ?: ManualAnalysis.report
+    private val report get() = shownReport?.result
+    private val reportTitle get() = shownReport?.title.orEmpty()
+    private var allLogs = false
     private val failure get() = ManualAnalysis.failure
-    private val selection = mutableSetOf<String>()
+    private val manualSelection = mutableSetOf<String>()
+    private val diffSelection = mutableSetOf<String>()
+    private var selectedDiffTime: String? = null
+    private val selection get() = if (scheduledView == null) manualSelection else diffSelection
 
     private fun settings() {
         val form = box().apply { pad(20, 10) }
@@ -616,6 +623,21 @@ class Main : Activity() {
         form.add(model, 48, gap = 4)
         val deep = secret("DeepSeek · deepseek-flash", "deep")
         form.add(label("密钥仅在本机加密保存，清空后保存即可删除。", 13, muted), gap = 8)
+        val auto = CheckBox(this).apply {
+            text = "后台增量分析 · 每 15 分钟"
+            isChecked = aiPrefs.contains("since")
+            setTextColor(ink)
+        }
+        val autoProvider = Spinner(this).apply {
+            adapter = ArrayAdapter(this@Main, android.R.layout.simple_spinner_dropdown_item,
+                listOf("OpenCode Go · 增量分析", "DeepSeek · 联网增量分析"))
+            setSelection(if (aiPrefs.getBoolean("scheduledDeep", aiPrefs.getInt("provider", 0) == 1)) 1 else 0)
+            visibility = if (auto.isChecked) View.VISIBLE else View.GONE
+        }
+        auto.setOnCheckedChangeListener { _, enabled -> autoProvider.visibility = if (enabled) View.VISIBLE else View.GONE }
+        form.add(auto, gap = 12)
+        form.add(autoProvider)
+        form.add(label("开启后，每轮只向所选服务发送新出现的应用与域名组合的查询摘要及提示词，可能消耗额度。没有新增时不请求，执行时间由系统调度。", 13, muted), gap = 4)
         form.add(label("分析提示词", 15, ink, true), gap = 14)
         val prompt = input("输入你的分析要求", Analyst.prompt(aiPrefs.getString("prompt", null)))
         prompt.setSingleLine(false)
@@ -630,15 +652,24 @@ class Main : Activity() {
         dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         dialog.show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val autoDeep = autoProvider.selectedItemPosition == 1
+            val autoKey = if (autoDeep) deep else go
+            if (auto.isChecked && autoKey.text.isBlank()) {
+                autoKey.error = "请填写后台增量分析所用服务的 API Key"
+                autoKey.requestFocus()
+                return@setOnClickListener
+            }
             runCatching {
                 keys.save("go", go.text.toString())
                 keys.save("deep", deep.text.toString())
                 keys.model = model.text.toString()
+                DiffSchedule.configure(this, auto.isChecked, autoDeep)
                 aiPrefs.edit().putString("prompt", prompt.text.toString().trim().ifEmpty { null }).apply()
             }.onSuccess {
                 dialog.dismiss()
+                if (tab == 3 && report == null) showTab(3, options = true)
                 Toast.makeText(this, "设置已保存", Toast.LENGTH_SHORT).show()
-            }.onFailure { deep.error = "密钥保存失败，请检查系统密钥库" }
+            }.onFailure { Toast.makeText(this, "未能保存密钥或安排后台任务", Toast.LENGTH_LONG).show() }
         }
     }
 
@@ -659,12 +690,18 @@ class Main : Activity() {
             if (onlyBlocked) "仅拦截" else null).joinToString(" · ")
         val info = label("正在读取日志…", 19, ink, true)
         card.add(info, gap = 8)
+        val full = CheckBox(this).apply {
+            text = "全量分析近 24 小时日志"
+            setTextColor(ink)
+            isChecked = allLogs
+        }
+        card.add(full, 46)
         var snapshot: LogInput? = null
         fun readLogs() {
             val token = ++revision
             snapshot = null
             info.text = "正在读取日志…"
-            store.load(search, onlyBlocked) { data ->
+            store.load(if (allLogs) "" else search, !allLogs && onlyBlocked, if (allLogs) -1 else store.logLimit) { data ->
                 val logs = LogInput.from(data.rows, store::origin)
                 runOnUiThread {
                     if (isDestroyed || token != revision || tab != 3) return@runOnUiThread
@@ -674,7 +711,14 @@ class Main : Activity() {
                 }
             }
         }
-        card.add(logRange(scope, ::readLogs), gap = 8)
+        val range = logRange(scope, ::readLogs)
+        range.visibility = if (allLogs) View.GONE else View.VISIBLE
+        card.add(range)
+        full.setOnCheckedChangeListener { _, on ->
+            allLogs = on
+            range.visibility = if (on) View.GONE else View.VISIBLE
+            readLogs()
+        }
         val controls = box(true)
         controls.add(button("查看摘要") {
             val logs = snapshot ?: return@button
@@ -706,9 +750,11 @@ class Main : Activity() {
             if (key.isNullOrBlank()) { settings(); return@button }
             val model = keys.model
             val prompt = Analyst.prompt(aiPrefs.getString("prompt", null))
-            selection.clear()
+            manualSelection.clear()
+            val history = store
             ManualAnalysis.launch(this) {
                 val result = Analyst.run(deep, logs, key, model, prompt)
+                history.markAnalyzed(logs, result)
                 Report(if (deep) "DeepSeek" else "OpenCode Go · $model",
                     logs.domains.associate { it.domain to it.summary }, result)
             }
@@ -717,12 +763,27 @@ class Main : Activity() {
         if (busy) runButton.text = "正在后台分析…"
         card.add(runButton, 50, gap = 12)
         if (failure.isNotEmpty()) page.add(label(failure, 14, alert), gap = 12)
+        val autoCard = box().apply { round(surface); pad(14, 12) }
+        val active = aiPrefs.contains("since")
+        autoCard.add(label(if (active) "后台增量分析 · 每 15 分钟" else "后台增量分析 · 已关闭", 16, ink, true))
+        autoCard.add(label(aiPrefs.getString("lastCheck", null) ?: "按应用和域名去重，没有新增时不调用 AI。", 13, muted), gap = 6)
+        val stamp = aiPrefs.getString("diffTime", null)
+        if (stamp != null) autoCard.add(button("查看增量结果 · $stamp") {
+            val saved = aiPrefs.getString("lastDiff", null) ?: return@button
+            if (stamp != selectedDiffTime) diffSelection.clear()
+            selectedDiffTime = stamp
+            scheduledView = Report.decode(saved)
+            showTab(3)
+        }, 48, gap = 10)
+        autoCard.add(button("设置后台增量分析", surface, accent) { settings() }, 44, gap = 4)
+        page.add(autoCard, gap = 10)
     }
 
     private fun resultPage(analysis: Analysis) {
         val header = box(true)
         val summary = box()
-        summary.add(label("分析结果 · ${analysis.rows.size} 个域名", 17, ink, true))
+        val heading = if (scheduledView == null) "分析结果" else "增量结果"
+        summary.add(label("$heading · ${analysis.rows.size} 个域名", 17, ink, true))
         val provider = if (reportTitle != "DeepSeek") reportTitle else
             if (analysis.searched) "DeepSeek · 已检索 · ${analysis.sources.size} 条来源" else "DeepSeek · 未检测到联网搜索"
         if (provider.isNotEmpty()) summary.add(label(provider, 12, muted), gap = 2)
@@ -806,7 +867,7 @@ class Main : Activity() {
                 if (on) selection.add(item.domain) else selection.remove(item.domain)
                 onSelection()
             }
-            origin.text = ManualAnalysis.report?.summaries?.get(item.domain)
+            origin.text = shownReport?.summaries?.get(item.domain)
             origin.visibility = if (origin.text.isNullOrEmpty()) View.GONE else View.VISIBLE
             action.text = item.action
             action.setTextColor(if (item.action == "建议拦截") alert else accent)

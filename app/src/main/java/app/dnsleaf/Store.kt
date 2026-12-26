@@ -12,7 +12,7 @@ data class Lookup(val time: Long, val host: String, val uid: Int, val type: Int,
 data class Origin(val names: List<String>, val label: String)
 data class Snapshot(val rows: List<Lookup>, val total: Long, val blocked: Long)
 
-class Store private constructor(private val ctx: Context) : SQLiteOpenHelper(ctx, "queries.db", null, 1) {
+class Store private constructor(private val ctx: Context) : SQLiteOpenHelper(ctx, "queries.db", null, 2) {
     private val pref = ctx.getSharedPreferences("leaf", Context.MODE_PRIVATE)
     private val disk = Executors.newSingleThreadScheduledExecutor()
     private val cache = ConcurrentHashMap<Int, Origin>()
@@ -62,9 +62,52 @@ class Store private constructor(private val ctx: Context) : SQLiteOpenHelper(ctx
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE requests(t INTEGER, host TEXT, uid INTEGER, qtype INTEGER, blocked INTEGER, code INTEGER)")
         db.execSQL("CREATE INDEX byTime ON requests(t, blocked)")
+        createHistory(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    private fun createHistory(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE analyzed(uid INTEGER, host TEXT, PRIMARY KEY(uid, host))")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) createHistory(db)
+    }
+
+    private fun android.database.Cursor.lookup() = Lookup(getLong(0), getString(1), getInt(2),
+        getInt(3), getInt(4) != 0, getInt(5))
+
+    // Apply the limit after removing known pairs so that busy apps do not hide new domains.
+    fun unseen(since: Long): List<Lookup> {
+        val start = maxOf(since, System.currentTimeMillis() - 86400000L)
+        val rows = mutableListOf<Lookup>()
+        val limit = logLimit
+        readableDatabase.rawQuery("""
+            SELECT r.* FROM requests r WHERE r.t >= ?
+            AND NOT EXISTS (SELECT 1 FROM analyzed a WHERE a.uid=r.uid AND a.host=r.host)
+            ORDER BY r.rowid ASC
+        """.trimIndent(), arrayOf(start.toString())).use { c ->
+            while (rows.size < limit && c.moveToNext()) {
+                val row = c.lookup()
+                if (!row.host.endsWith(".arpa") && runCatching { normalize(row.host) }.isSuccess) rows.add(row)
+            }
+        }
+        return rows
+    }
+
+    fun markAnalyzed(input: LogInput, result: Analysis) {
+        val answered = result.rows.filter { it.returned }.map { it.domain }.toSet()
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (domain in input.domains) {
+                if (domain.domain !in answered) continue
+                for (app in domain.apps) {
+                    db.execSQL("INSERT OR IGNORE INTO analyzed(uid,host) VALUES(?,?)", arrayOf(app.uid, domain.domain))
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
 
     // Only schedule writes on demand. Page loads often trigger many parallel queries.
     private val pending = mutableListOf<Lookup>()
@@ -115,8 +158,7 @@ class Store private constructor(private val ctx: Context) : SQLiteOpenHelper(ctx
             val filter = if (blockedOnly) " AND blocked = 1" else ""
             db.rawQuery("SELECT * FROM requests WHERE t >= ? AND instr(host,?) > 0$filter ORDER BY rowid DESC LIMIT ?",
                 arrayOf((System.currentTimeMillis() - 86400000L).toString(), search, limit.toString())).use {
-                while (it.moveToNext()) list.add(Lookup(it.getLong(0), it.getString(1), it.getInt(2),
-                    it.getInt(3), it.getInt(4) != 0, it.getInt(5)))
+                while (it.moveToNext()) list.add(it.lookup())
             }
             callback(Snapshot(list, stats.first, stats.second))
         }
