@@ -1,6 +1,7 @@
 package app.dnsleaf
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Typeface
@@ -247,6 +248,7 @@ class Main : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (appearance.getBoolean("hideRecents", false)) setTaskHidden(true)
         updates.resume()
     }
 
@@ -282,11 +284,28 @@ class Main : Activity() {
         dialog.show()
     }
 
+    private fun setTaskHidden(hidden: Boolean) {
+        getSystemService(ActivityManager::class.java).appTasks
+            .firstOrNull { it.taskInfo.taskId == taskId }
+            ?.setExcludeFromRecents(hidden)
+    }
+
     private fun backgroundSettings() {
         val panel = box().apply { pad(20, 12) }
         val dialog = AlertDialog.Builder(this).setTitle("后台运行")
             .setView(ScrollView(this).apply { addView(panel) }).setNegativeButton("关闭", null).create()
         panel.add(label("开启防护后可以切换应用或锁屏。手动开始的 AI 分析会独立运行，完成后停止。", 15, ink))
+        panel.add(Switch(this).apply {
+            text = "隐藏最近任务卡片"
+            setTextColor(ink)
+            textSize = 16f
+            isChecked = appearance.getBoolean("hideRecents", false)
+            setOnCheckedChangeListener { _, hidden ->
+                setTaskHidden(hidden)
+                appearance.edit().putBoolean("hideRecents", hidden).apply()
+            }
+        }, 48, gap = 12)
+        panel.add(label("开启后可从桌面图标重新进入蓝鲸。此选项只影响卡片显示。", 13, muted))
         panel.add(label("如果划掉应用后防护中断，可在应用信息中将省电策略设为「无限制」或「不限制」。系统强制停止应用会终止正在运行的任务。", 14, muted), gap = 10)
         panel.add(button("打开应用信息") {
             dialog.dismiss()

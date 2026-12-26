@@ -97,6 +97,19 @@ def probe():
     packet = base64.b64decode(shell("sh /data/local/tmp/baleen-probe.sh | base64"))
     assert len(packet) >= 12 and packet[3] & 15 == 3, packet
 
+tap(active, "设置")
+tap(dump("open-settings"), "后台运行")
+tap(dump("background"), "隐藏最近任务卡片")
+hidden = dump("hidden")
+assert any(n.get("text") == "隐藏最近任务卡片" and n.get("checked") == "true"
+           for n in ET.parse(hidden).iter("node"))
+with open("diagnostics/hidden.png", "wb") as f:
+    subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=f, check=True)
+tap(hidden, "关闭")
+shell("input keyevent KEYCODE_HOME")
+probe()
+print("DNS still blocked queries while the recent task was hidden")
+
 shell("appops set app.dnsleaf.test ACTIVATE_VPN allow")
 shell("am start -W -n app.dnsleaf.test/.SwitchActivity")
 wait_for_tunnel("10.233.16.1")
