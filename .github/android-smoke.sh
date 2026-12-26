@@ -49,6 +49,7 @@ adb push "$RUNNER_TEMP/baleen-probe.sh" /data/local/tmp/baleen-probe.sh
 timeout 60 adb shell am instrument -w app.dnsleaf.test/androidx.test.runner.AndroidJUnitRunner | tee diagnostics/test.txt
 grep -E '^OK \([1-9][0-9]* tests?\)' diagnostics/test.txt
 adb exec-out run-as app.dnsleaf cat files/selection.png > diagnostics/selection.png
+adb exec-out run-as app.dnsleaf cat files/repeat.png > diagnostics/repeat.png
 for phase in write restore; do
     adb shell am force-stop app.dnsleaf
     timeout 60 adb shell am instrument -w -e promptPhase "$phase" -e class 'app.dnsleaf.PromptTest#editablePrompt' app.dnsleaf.test/androidx.test.runner.AndroidJUnitRunner | tee "diagnostics/prompt-$phase.txt"

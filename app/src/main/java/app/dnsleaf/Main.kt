@@ -522,6 +522,7 @@ class Main : Activity() {
     }
 
     private var entries: List<Any> = emptyList()
+    private var repeatCounts = IntArray(0)
     private fun setRows(data: List<Any>, message: String) {
         entries = data
         empty.text = message
@@ -577,6 +578,7 @@ class Main : Activity() {
                     return@runOnUiThread
                 }
                 if (live && result.rows == entries) return@runOnUiThread
+                repeatCounts = result.repeatCounts
                 setRows(result.rows,
                     if (tab == 0) "暂无查询记录\n开启防护后访问一个新网站" else "暂无匹配记录")
             }
@@ -592,7 +594,7 @@ class Main : Activity() {
         override fun getView(position: Int, convert: View?, parent: ViewGroup): View {
             val data = entries[position]
             val holder = convert?.tag as? EntryRow ?: EntryRow(data is Rule)
-            holder.bind(data)
+            holder.bind(data, if (data is Lookup) repeatCounts[position] else 0)
             return holder.row
         }
     }
@@ -603,6 +605,11 @@ class Main : Activity() {
         private val detail = label("", 12, muted)
         private val switch = if (rule) Switch(this@Main).apply { isFocusable = false } else null
         private val badge = if (rule) null else label("", 12, accent, true).apply { gravity = Gravity.CENTER }
+        private val appInfo = if (rule) null else label("", 13, accent, true).apply {
+            isFocusable = false
+            gravity = Gravity.CENTER
+            round(tint, 10)
+        }
         private var current: Rule? = null
 
         init {
@@ -610,6 +617,7 @@ class Main : Activity() {
             val text = box()
             text.add(name)
             text.add(detail, gap = 4)
+            if (appInfo != null) text.add(appInfo, 44, gap = 7)
             row.add(text, -2, 0, 1f)
             if (switch != null) {
                 name.textSize = 16f
@@ -625,13 +633,25 @@ class Main : Activity() {
             } else row.add(requireNotNull(badge), 30, 60)
         }
 
-        fun bind(data: Any) {
+        fun bind(data: Any, count: Int) {
             when (data) {
                 is Lookup -> {
                     name.text = data.host
                     val type = when (data.type) { 1 -> "A"; 28 -> "AAAA"; 65 -> "HTTPS"; else -> "类型 " + data.type }
-                    detail.text = times.format(Instant.ofEpochMilli(data.time)) + "   " + type + "   " +
-                        store.origin(data.uid).label
+                    val source = store.origin(data.uid)
+                    detail.text = times.format(Instant.ofEpochMilli(data.time)) + "   " + type + "   " + source.label
+                    val pkg = source.names.singleOrNull()
+                    requireNotNull(appInfo).apply {
+                        if (count > 1 && pkg != null) {
+                            visibility = View.VISIBLE
+                            text = "本页 ${count} 次 · 应用信息 ›"
+                            contentDescription = "${source.label}，本页 ${count} 次，打开应用信息"
+                            setOnClickListener { openSourceApp(data.uid, pkg) }
+                        } else {
+                            visibility = View.GONE
+                            setOnClickListener(null)
+                        }
+                    }
                     val resultLabel = when {
                         data.denied -> "已拦截"
                         data.code == 0 -> "已放行"
@@ -659,6 +679,18 @@ class Main : Activity() {
                     }
                 }
             }
+        }
+    }
+
+    private fun openSourceApp(uid: Int, pkg: String) {
+        if (packageManager.getPackagesForUid(uid)?.singleOrNull() != pkg) {
+            Toast.makeText(this, "无法确定来源应用", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val intent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            android.net.Uri.fromParts("package", pkg, null))
+        runCatching { startActivity(intent) }.onFailure {
+            Toast.makeText(this, "系统无法打开该应用的信息页", Toast.LENGTH_SHORT).show()
         }
     }
 

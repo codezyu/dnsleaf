@@ -116,6 +116,52 @@ class ResultsTest {
         }
     }
 
+    @Test fun repeatedQueriesOfferAppDetailsWithoutReplacingRuleEditing() {
+        val host = "repeat-test.example"
+        val now = System.currentTimeMillis()
+        val source = context.packageManager.getApplicationInfo("app.dnsleaf.test", 0)
+        repeat(3) { store.record(Lookup(now, host, source.uid, 1, true, 3)) }
+        store.finishBatch()
+        val activity = start()
+        val action = "本页 3 次 · 应用信息 ›"
+        var target: Intent? = null
+        val monitor = object : android.app.Instrumentation.ActivityMonitor() {
+            override fun onStartActivity(intent: Intent): android.app.Instrumentation.ActivityResult? {
+                if (intent.action != android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS) return null
+                target = intent
+                return android.app.Instrumentation.ActivityResult(android.app.Activity.RESULT_CANCELED, null)
+            }
+        }
+        runner.addMonitor(monitor)
+        try {
+            step { label("查询日志").performClick() }
+            for (i in 1..50) {
+                var loaded = false
+                step { loaded = views().filterIsInstance<TextView>().any { it.text == action && it.isShown } }
+                if (loaded) break
+                Thread.sleep(80)
+            }
+            File(context.filesDir, "repeat.png").outputStream().use {
+                runner.uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
+            step {
+                assertEquals(1, views().filterIsInstance<TextView>().count { it.text == action && it.isShown })
+                label(action).performClick()
+                assertEquals("package:app.dnsleaf.test", target?.dataString)
+                val list = views().filterIsInstance<ListView>().single()
+                list.performItemClick(list.getChildAt(0), 0, 0)
+            }
+            step {
+                assertTrue(views().filterIsInstance<EditText>().any { it.text.toString() == host })
+                label("取消").performClick()
+            }
+        } finally {
+            runner.removeMonitor(monitor)
+            step { activity.finish() }
+            store.writableDatabase.delete("requests", "host=?", arrayOf(host))
+        }
+    }
+
     @Test fun togglingRulesPreservesOrder() {
         val a = Rule("a.rules.example")
         val b = Rule("b.rules.example")

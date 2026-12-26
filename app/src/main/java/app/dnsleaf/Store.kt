@@ -11,7 +11,23 @@ import java.util.concurrent.ScheduledFuture
 
 data class Lookup(val time: Long, val host: String, val uid: Int, val type: Int, val denied: Boolean, val code: Int)
 data class Origin(val names: List<String>, val label: String)
-data class Snapshot(val rows: List<Lookup>, val total: Long, val blocked: Long)
+data class Snapshot(val rows: List<Lookup>, val total: Long, val blocked: Long) {
+    val repeatCounts = repeatCountsFor(rows)
+}
+
+// Rows are newest first. Only the newest occurrence gets an app details shortcut.
+internal fun repeatCountsFor(rows: List<Lookup>): IntArray {
+    val counts = IntArray(rows.size)
+    val first = HashMap<Triple<Int, String, Int>, Int>()
+    rows.forEachIndexed { index, row ->
+        if (row.uid >= 0) {
+            val key = Triple(row.uid, row.host, row.type)
+            val latest = first.getOrPut(key) { index }
+            counts[latest]++
+        }
+    }
+    return counts
+}
 
 class Store private constructor(private val ctx: Context) : SQLiteOpenHelper(ctx, "queries.db", null, 2) {
     private val pref = ctx.getSharedPreferences("leaf", Context.MODE_PRIVATE)
