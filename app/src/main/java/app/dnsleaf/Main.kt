@@ -125,7 +125,7 @@ class Main : Activity() {
         tab = which
         body.removeAllViews()
         nav.removeAllViews()
-        val titles = listOf("概览", "查询日志", "规则")
+        val titles = listOf("概览", "查询日志", "规则", "AI 分析")
         for ((i, title) in titles.withIndex()) {
             nav.add(button(title, if (tab == i) pale else white, if (tab == i) teal else muted) {
                 if (tab != i) { search = ""; onlyBlocked = false; showTab(i) }
@@ -134,8 +134,10 @@ class Main : Activity() {
         val head = box(true)
         head.add(ImageView(this).apply { setImageResource(R.drawable.leaf) }, 34, 34)
         head.add(label(if (tab == 0) "  叶盾" else "  " + titles[tab], 23, ink, true), 60, 0, 1f)
-        head.add(button("＋ 添加规则", paper) { editor() }, 48, 104)
+        if (tab == 3) head.add(button("AI 设置", paper) { settings() }, 48, 90)
+        else head.add(button("＋ 添加规则", paper) { editor() }, 48, 104)
         body.add(head)
+        if (tab == 3) { revision++; analyzePage(); return }
         when (tab) {
             0 -> overview()
             1 -> filters()
@@ -244,6 +246,7 @@ class Main : Activity() {
         (list.adapter as Rows).notifyDataSetChanged()
     }
     private fun refreshPage() {
+        if (tab == 3) return
         val token = ++revision
         if (tab == 2) {
             setRows(store.rules.entries, "还没有规则\n可以从日志中点选域名")
@@ -360,4 +363,190 @@ class Main : Activity() {
             Toast.makeText(this, "已保存 " + host, Toast.LENGTH_SHORT).show()
         }
     }
+
+    private val keys by lazy { Keys(this) }
+    private val aiPrefs by lazy { getSharedPreferences("analysis", MODE_PRIVATE) }
+    private var draft = ""
+    private var busy = false
+    private var report: Analysis? = null
+    private var reportTitle = ""
+    private var failure = ""
+    private var selection = mutableSetOf<String>()
+    private lateinit var responseBox: LinearLayout
+    private lateinit var runButton: TextView
+
+    private fun settings() {
+        val form = box().apply { pad(20, 10) }
+        fun secret(title: String, id: String): EditText {
+            form.add(label(title, 14, ink, true), gap = 10)
+            val edit = input("API Key", runCatching { keys.read(id) }.getOrDefault(""))
+            edit.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            edit.isSaveEnabled = false
+            edit.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            form.add(edit, 48, gap = 5)
+            return edit
+        }
+        val go = secret("OpenCode Go", "go")
+        val model = input("OpenCode Go 模型 ID", keys.model)
+        form.add(label("Go 模型 ID", 13, muted), gap = 8)
+        form.add(model, 48, gap = 4)
+        val deep = secret("DeepSeek · deepseek-flash", "deep")
+        form.add(label("密钥仅在本机加密保存，清空后保存即可删除。", 13, muted), gap = 8)
+        form.add(label("分析提示词", 15, ink, true), gap = 14)
+        val prompt = input("输入你的分析要求", aiPrefs.getString("prompt", null) ?: Analyst.DEFAULT_PROMPT)
+        prompt.setSingleLine(false)
+        prompt.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        prompt.minLines = 4
+        prompt.gravity = Gravity.TOP
+        form.add(prompt, gap = 6)
+        form.add(button("恢复默认提示词") { prompt.setText(Analyst.DEFAULT_PROMPT) }, 46, gap = 6)
+        val dialog = AlertDialog.Builder(this).setTitle("AI 设置")
+            .setView(ScrollView(this).apply { addView(form) }).setNegativeButton("取消", null)
+            .setPositiveButton("保存", null).create()
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            runCatching {
+                keys.save("go", go.text.toString())
+                keys.save("deep", deep.text.toString())
+                keys.model = model.text.toString()
+                aiPrefs.edit().putString("prompt", prompt.text.toString().trim().ifEmpty { Analyst.DEFAULT_PROMPT }).apply()
+            }.onSuccess {
+                dialog.dismiss()
+                Toast.makeText(this, "设置已保存", Toast.LENGTH_SHORT).show()
+            }.onFailure { deep.error = "密钥保存失败，请检查系统密钥库" }
+        }
+    }
+
+    private fun analyzePage() {
+        val page = box().apply { pad(0, 5) }
+        body.add(ScrollView(this).apply { addView(page) }, 0, -1, 1f)
+        val card = box().apply { round(white); pad(14, 12) }
+        page.add(card)
+        val service = Spinner(this)
+        service.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item,
+            listOf("OpenCode Go · 分析", "DeepSeek · 联网分析"))
+        service.setSelection(aiPrefs.getInt("provider", 0))
+        card.add(service, 48)
+        val edit = input("每行一个域名，也可从最近的日志中填入", draft)
+        edit.setSingleLine(false)
+        edit.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        edit.minLines = 3
+        edit.maxLines = 7
+        edit.gravity = Gravity.TOP
+        edit.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) { draft = s.toString() }
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        })
+        card.add(edit, gap = 6)
+        card.add(button("从日志选取域名") {
+            store.load("", false) { snapshot ->
+                runOnUiThread {
+                    if (isDestroyed || tab != 3) return@runOnUiThread
+                    val names = snapshot.rows.map { it.host }.distinct().filter {
+                        !it.endsWith(".arpa") && store.rules.match(it, emptyList()) == null &&
+                            runCatching { normalize(it) }.isSuccess
+                    }.toTypedArray()
+                    if (names.isEmpty()) {
+                        Toast.makeText(this, "近期没有未设置规则的域名", Toast.LENGTH_SHORT).show()
+                        return@runOnUiThread
+                    }
+                    val picked = BooleanArray(names.size)
+                    AlertDialog.Builder(this).setTitle("选择待分析的域名")
+                        .setMultiChoiceItems(names, picked) { _, index, selected -> picked[index] = selected }
+                        .setPositiveButton("加入列表") { _, _ ->
+                            edit.setText((draft.lines() + names.filterIndexed { i, _ -> picked[i] })
+                                .filter { it.isNotBlank() }.distinct().joinToString("\n"))
+                        }.setNegativeButton("取消", null).show()
+                }
+            }
+        }, 46, gap = 8)
+        card.add(label("仅将上方域名和提示词发送给选定服务，可能消耗额度。建议仅供参考，不会自动拦截。", 13, muted), gap = 10)
+        runButton = button("开始分析", teal, white) {
+            if (busy) return@button
+            val deep = service.selectedItemPosition == 1
+            val mode = if (deep) "deep" else "go"
+            aiPrefs.edit().putInt("provider", service.selectedItemPosition).apply()
+            val names = runCatching {
+                draft.lines().filter { it.isNotBlank() }.map(::normalize).distinct()
+            }.getOrNull()
+            if (names.isNullOrEmpty()) { edit.error = "请每行填写一个完整域名"; return@button }
+            val key = runCatching { keys.read(mode) }.getOrNull()
+            if (key.isNullOrBlank()) { settings(); return@button }
+            val model = keys.model
+            val prompt = aiPrefs.getString("prompt", null) ?: Analyst.DEFAULT_PROMPT
+            busy = true
+            selection.clear()
+            failure = ""
+            report = null
+            reportTitle = if (deep) "DeepSeek" else "OpenCode Go · $model"
+            results()
+            Thread {
+                val result = runCatching { Analyst.run(deep, names, key, model, prompt) }
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    busy = false
+                    report = result.getOrNull()
+                    failure = when (val e = result.exceptionOrNull()) {
+                        null -> ""
+                        is IllegalStateException -> e.message ?: "未获得模型回复"
+                        is java.net.SocketTimeoutException -> "请求超时，请检查服务端用量"
+                        is java.io.IOException -> "无法连接所选服务，请检查网络"
+                        else -> "无法解析模型回复，请调整提示词或重试"
+                    }
+                    if (tab == 3) results()
+                }
+            }.start()
+        }
+        card.add(runButton, 50, gap = 12)
+        responseBox = box()
+        page.add(responseBox, gap = 12)
+        results()
+    }
+
+    private fun results() {
+        responseBox.removeAllViews()
+        runButton.isEnabled = !busy
+        runButton.text = if (busy) "正在分析…" else "开始分析"
+        if (failure.isNotEmpty()) responseBox.add(label(failure, 14, coral))
+        val analysis = report ?: return
+        responseBox.add(label(reportTitle, 16, ink, true))
+        if (reportTitle == "DeepSeek") responseBox.add(label(
+            if (analysis.searched) "已联网检索 · ${analysis.sources.size} 条来源" else "未检测到联网搜索记录",
+            13, muted), gap = 4)
+        for (item in analysis.rows.sortedBy { it.action != "建议拦截" }) {
+            val card = box().apply { round(white); pad(12, 12) }
+            val check = CheckBox(this).apply {
+                text = item.domain; setTextColor(ink); textSize = 16f
+                isChecked = item.domain in selection
+                setOnCheckedChangeListener { _, on -> if (on) selection.add(item.domain) else selection.remove(item.domain) }
+            }
+            card.add(check)
+            card.add(label(item.action, 14, if (item.action == "建议拦截") coral else teal, true), gap = 4)
+            card.add(label(item.reason, 14, muted), gap = 5)
+            responseBox.add(card, gap = 8)
+        }
+        responseBox.add(button("拦截勾选的域名", teal, white) {
+            if (selection.isEmpty()) {
+                Toast.makeText(this, "请先勾选域名", Toast.LENGTH_SHORT).show()
+                return@button
+            }
+            AlertDialog.Builder(this).setTitle("为所有应用添加精确拦截规则？")
+                .setMessage("将替换同域名的全局精确规则。\n\n" + selection.joinToString("\n"))
+                .setNegativeButton("取消", null).setPositiveButton("添加") { _, _ ->
+                    selection.forEach { store.update(null, Rule(it)) }
+                    selection.clear()
+                    showTab(2)
+                }.show()
+        }, 48, gap = 12)
+        analysis.sources.forEach { source ->
+            val link = label("↗  " + source.title + "\n" + source.url, 13, teal)
+            link.setOnClickListener {
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(source.url))) }
+            }
+            responseBox.add(link, gap = 14)
+        }
+    }
+
 }
