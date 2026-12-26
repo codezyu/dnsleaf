@@ -43,6 +43,9 @@ adb shell input keyevent KEYCODE_BACK
 adb shell input keyevent KEYCODE_HOME
 adb shell dumpsys window | grep mCurrentFocus > diagnostics/focus.txt || true
 adb shell appops set app.dnsleaf ACTIVATE_VPN allow
+# A file-backed probe lets the shell finish without waiting for instrumentation's stdin.
+echo '(echo EjQBAAABAAAAAAAAXHgwNHRlc3RceDA3ZG5zbGVhZlx4MDdpbnZhbGlkXHgwMAABAAE= | base64 -d; sleep 1) | timeout 3 nc -u 10.215.173.2 53' > "$RUNNER_TEMP/baleen-probe.sh"
+adb push "$RUNNER_TEMP/baleen-probe.sh" /data/local/tmp/baleen-probe.sh
 timeout 60 adb shell am instrument -w app.dnsleaf.test/androidx.test.runner.AndroidJUnitRunner | tee diagnostics/test.txt
 grep -E '^OK \([1-9][0-9]* tests?\)' diagnostics/test.txt
 adb exec-out run-as app.dnsleaf cat files/selection.png > diagnostics/selection.png
