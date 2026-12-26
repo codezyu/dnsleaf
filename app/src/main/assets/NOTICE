@@ -1,0 +1,9 @@
+DNSLeaf includes DNS packet and TCP handling code from Jiumi 0.9.0.
+Jiumi
+Copyright 2026 ybblab
+
+This product includes software developed by ybblab.
+https://github.com/ybblab/Jiumi/tree/v0.9.0
+DnsPacket.kt and DnsTcp.kt are distributed under Apache-2.0.
+LeafVpn.kt adapts DomainVpnService.kt and DomainCapture.kt for local filtering,
+foreground operation, VPN handover and on-device rule decisions.

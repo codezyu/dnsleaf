@@ -1,0 +1,97 @@
+package app.dnsleaf
+
+import android.content.Context
+import android.content.ContentValues
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import org.json.JSONArray
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+
+data class Lookup(val time: Long, val host: String, val uid: Int, val type: Int, val denied: Boolean, val code: Int)
+data class Origin(val names: List<String>, val label: String)
+data class Snapshot(val rows: List<Lookup>, val total: Long, val blocked: Long)
+
+class Store private constructor(private val ctx: Context) : SQLiteOpenHelper(ctx, "queries.db", null, 1) {
+    private val pref = ctx.getSharedPreferences("leaf", Context.MODE_PRIVATE)
+    private val disk = Executors.newSingleThreadExecutor()
+    private val cache = ConcurrentHashMap<Int, Origin>()
+    @Volatile var onChange: (() -> Unit)? = null
+    @Volatile var rules = Rules(readRules())
+        private set
+
+    private fun readRules(): List<Rule> {
+        val data = pref.getString("rules", null) ?: return emptyList()
+        val rows = JSONArray(data)
+        return List(rows.length()) { i ->
+            val r = rows.getJSONArray(i)
+            Rule(r.getString(0), r.getBoolean(1), r.getBoolean(2), r.getString(3), r.getBoolean(4))
+        }
+    }
+
+    fun update(old: Rule?, next: Rule?) {
+        val all = rules.entries.filter { it != old && (next == null || !it.sameTarget(next)) }.toMutableList()
+        if (next != null) all.add(0, next)
+        rules = Rules(all)
+        val json = JSONArray()
+        all.forEach { json.put(JSONArray().put(it.host).put(it.suffix).put(it.deny).put(it.pkg).put(it.enabled)) }
+        pref.edit().putString("rules", json.toString()).apply()
+        onChange?.invoke()
+    }
+
+    fun origin(uid: Int): Origin = cache.getOrPut(uid) {
+        val pm = ctx.packageManager
+        val apps = if (uid < 0) emptyList() else pm.getPackagesForUid(uid)?.toList().orEmpty()
+        val label = when (apps.size) {
+            0 -> if (uid < 0) "来源未知" else "UID $uid"
+            1 -> runCatching { pm.getApplicationLabel(pm.getApplicationInfo(apps[0], 0)).toString() }.getOrDefault(apps[0])
+            else -> "共享 UID $uid"
+        }
+        Origin(apps, label)
+    }
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE requests(t INTEGER, host TEXT, uid INTEGER, qtype INTEGER, blocked INTEGER, code INTEGER)")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+
+    private var inserts = 0
+    fun record(row: Lookup) {
+        disk.execute {
+            val db = writableDatabase
+            db.insert("requests", null, ContentValues().apply {
+                put("t", row.time); put("host", row.host); put("uid", row.uid)
+                put("qtype", row.type); put("blocked", row.denied); put("code", row.code)
+            })
+            if (++inserts % 256 == 0) {
+                db.delete("requests", "t < ?", arrayOf((System.currentTimeMillis() - 86400000L).toString()))
+            }
+            onChange?.invoke()
+        }
+    }
+
+    fun load(search: String, blockedOnly: Boolean, callback: (Snapshot) -> Unit) {
+        disk.execute {
+            val db = readableDatabase
+            val midnight = java.time.LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val stats = db.rawQuery("SELECT count(*),sum(blocked) FROM requests WHERE t >= ?", arrayOf(midnight.toString())).use {
+                it.moveToFirst()
+                it.getLong(0) to it.getLong(1)
+            }
+            val list = mutableListOf<Lookup>()
+            val filter = if (blockedOnly) " AND blocked = 1" else ""
+            db.rawQuery("SELECT * FROM requests WHERE t >= ? AND instr(host,?) > 0$filter ORDER BY rowid DESC LIMIT 200",
+                arrayOf((System.currentTimeMillis() - 86400000L).toString(), search)).use {
+                while (it.moveToNext()) list.add(Lookup(it.getLong(0), it.getString(1), it.getInt(2),
+                    it.getInt(3), it.getInt(4) != 0, it.getInt(5)))
+            }
+            callback(Snapshot(list, stats.first, stats.second))
+        }
+    }
+
+    companion object {
+        private var store: Store? = null
+        @Synchronized fun get(context: Context) = store ?: Store(context.applicationContext).also { store = it }
+    }
+}

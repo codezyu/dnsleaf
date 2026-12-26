@@ -1,0 +1,363 @@
+package app.dnsleaf
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.VpnService
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.InputType
+import android.view.*
+import android.view.inputmethod.EditorInfo
+import android.widget.*
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+class Main : Activity() {
+    private val store by lazy { Store.get(this) }
+    private val ui = Handler(Looper.getMainLooper())
+    private val ink = Color.rgb(19, 45, 46)
+    private val muted = Color.rgb(81, 103, 105)
+    private val teal = Color.rgb(0, 100, 88)
+    private val pale = Color.rgb(224, 241, 235)
+    private val paper = Color.rgb(244, 247, 246)
+    private val coral = Color.rgb(177, 61, 36)
+    private val lime = Color.rgb(202, 248, 169)
+    private val white = Color.WHITE
+    private val times = DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneId.systemDefault())
+    private var tab = 0
+    private var onlyBlocked = false
+    private var search = ""
+    private var revision = 0
+    private lateinit var body: LinearLayout
+    private lateinit var nav: LinearLayout
+    private lateinit var list: ListView
+    private lateinit var stateText: TextView
+    private lateinit var subtitle: TextView
+    private lateinit var power: TextView
+    private lateinit var total: TextView
+    private lateinit var denied: TextView
+    private lateinit var ruleCount: TextView
+    private lateinit var empty: TextView
+    private lateinit var status: TextView
+    private val refresh = Runnable { refreshPage() }
+    private val schedule = Runnable {
+        if (!ui.hasCallbacks(refresh)) ui.postDelayed(refresh, 450)
+    }
+
+    private fun dp(n: Int) = (n * resources.displayMetrics.density + .5f).toInt()
+    private fun View.round(color: Int, radius: Int = 16) {
+        background = GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
+    }
+    private fun View.pad(x: Int, y: Int) = setPadding(dp(x), dp(y), dp(x), dp(y))
+    private fun LinearLayout.add(v: View, h: Int = -2, w: Int = -1, weight: Float = 0f, gap: Int = 0) {
+        addView(v, LinearLayout.LayoutParams(if (w > 0) dp(w) else w, if (h > 0) dp(h) else h, weight).apply {
+            topMargin = dp(gap)
+        })
+    }
+    private fun box(horizontal: Boolean = false) = LinearLayout(this).apply {
+        orientation = if (horizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        if (horizontal) gravity = Gravity.CENTER_VERTICAL
+    }
+    private fun label(value: String, size: Int = 14, color: Int = ink, bold: Boolean = false) =
+        TextView(this).apply {
+            text = value; textSize = size.toFloat(); setTextColor(color)
+            if (bold) setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER_VERTICAL
+        }
+    private fun button(value: String, bg: Int = pale, fg: Int = teal, action: () -> Unit) =
+        label(value, 15, fg, true).apply {
+            gravity = Gravity.CENTER
+            round(bg, 14)
+            isFocusable = true
+            setOnClickListener { action() }
+        }
+    private fun input(hintText: String, initial: String) = EditText(this).apply {
+        hint = hintText; setText(initial); textSize = 16f; setSingleLine(true)
+        setTextColor(ink); setHintTextColor(muted); pad(12, 8); round(paper, 10)
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or InputType.TYPE_TEXT_VARIATION_URI
+    }
+
+    override fun onCreate(saved: Bundle?) {
+        super.onCreate(saved)
+        window.setDecorFitsSystemWindows(false)
+        window.statusBarColor = paper
+        window.navigationBarColor = white
+        val root = box()
+        root.setBackgroundColor(paper)
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            val area = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+            v.setPadding(area.left, area.top, area.right, area.bottom)
+            insets
+        }
+        body = box().apply { pad(18, 0) }
+        nav = box(true).apply { pad(12, 8); setBackgroundColor(white) }
+        root.add(body, 0, -1, 1f)
+        root.add(nav, 66)
+        setContentView(root)
+        window.insetsController?.setSystemBarsAppearance(24, 24)
+        showTab(saved?.getInt("tab") ?: 0)
+        if (LeafVpn.state == LeafVpn.OFF && getSharedPreferences("vpn", MODE_PRIVATE).getBoolean("wanted", false))
+            startForegroundService(Intent(this, LeafVpn::class.java).setAction(LeafVpn.RESTORE))
+    }
+
+    override fun onSaveInstanceState(out: Bundle) {
+        out.putInt("tab", tab)
+        super.onSaveInstanceState(out)
+    }
+    override fun onStart() {
+        super.onStart()
+        store.onChange = { ui.post(schedule) }
+        refreshPage()
+    }
+    override fun onStop() {
+        store.onChange = null
+        ui.removeCallbacksAndMessages(null)
+        super.onStop()
+    }
+
+    private fun showTab(which: Int) {
+        tab = which
+        body.removeAllViews()
+        nav.removeAllViews()
+        val titles = listOf("概览", "查询日志", "规则")
+        for ((i, title) in titles.withIndex()) {
+            nav.add(button(title, if (tab == i) pale else white, if (tab == i) teal else muted) {
+                if (tab != i) { search = ""; onlyBlocked = false; showTab(i) }
+            }, 48, 0, 1f)
+        }
+        val head = box(true)
+        head.add(ImageView(this).apply { setImageResource(R.drawable.leaf) }, 34, 34)
+        head.add(label(if (tab == 0) "  叶盾" else "  " + titles[tab], 23, ink, true), 60, 0, 1f)
+        head.add(button("＋ 添加规则", paper) { editor() }, 48, 104)
+        body.add(head)
+        when (tab) {
+            0 -> overview()
+            1 -> filters()
+            2 -> {
+                body.add(button("填入小米安装器域名") { editor(seed = "api.installer.xiaomi.com") }, 48)
+                body.add(label("点按规则编辑或删除，开关可临时停用", 13, muted), 40)
+            }
+        }
+        empty = label("", 15, muted).apply { gravity = Gravity.CENTER }
+        list = ListView(this).apply {
+            divider = null
+            dividerHeight = dp(7)
+            clipToPadding = false
+            pad(0, 6)
+            adapter = Rows()
+            setOnItemClickListener { _, _, pos, _ ->
+                when (val data = entries.getOrNull(pos)) {
+                    is Rule -> editor(data)
+                    is Lookup -> editor(seed = data.host, origin = store.origin(data.uid))
+                }
+            }
+        }
+        val frame = FrameLayout(this)
+        frame.addView(empty, -1, -1)
+        frame.addView(list, -1, -1)
+        body.add(frame, 0, -1, 1f)
+        refreshPage()
+    }
+
+    private fun overview() {
+        val panel = box().apply { round(teal, 24); pad(19, 18) }
+        stateText = label("", 25, white, true)
+        subtitle = label("", 14, pale)
+        panel.add(stateText)
+        panel.add(subtitle, gap = 6)
+        power = button("", lime, ink) {
+            when (LeafVpn.state) {
+                LeafVpn.OFF, LeafVpn.CONSENT, "启动失败" -> connect()
+                else -> stopVpn()
+            }
+        }
+        panel.add(power, 48, gap = 16)
+        status = button("停止等待", teal, white) { stopVpn() }
+        panel.add(status, 42)
+        body.add(panel, gap = 6)
+        val metrics = box(true).apply { round(white); pad(4, 14) }
+        fun metric(title: String, color: Int, dest: Int): TextView {
+            val stack = box()
+            val text = label("0", 23, color, true).apply { gravity = Gravity.CENTER }
+            stack.add(text)
+            stack.add(label(title, 13, muted).apply { gravity = Gravity.CENTER }, gap = 3)
+            metrics.add(stack, -2, 0, 1f)
+            stack.setOnClickListener { onlyBlocked = color == coral; showTab(dest) }
+            return text
+        }
+        total = metric("今日查询", ink, 1)
+        denied = metric("今日拦截", coral, 1)
+        ruleCount = metric("生效规则", teal, 2)
+        body.add(metrics, gap = 12)
+        val logHead = box(true)
+        logHead.add(label("最近查询", 18, ink, true), 48, 0, 1f)
+        logHead.add(button("查看全部 ›", paper) { showTab(1) }, 48, 90)
+        body.add(logHead, gap = 5)
+    }
+
+    private fun filters() {
+        val bar = box(true)
+        val field = input("搜索域名", search)
+        field.round(white)
+        field.imeOptions = EditorInfo.IME_ACTION_DONE
+        field.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
+                search = s.toString().trim().lowercase()
+                ui.removeCallbacks(refresh); ui.postDelayed(refresh, 150)
+            }
+        })
+        bar.add(field, 48, 0, 1f)
+        bar.add(CheckBox(this).apply {
+            text = "仅拦截"; setTextColor(teal); isChecked = onlyBlocked
+            setOnCheckedChangeListener { _, yes -> onlyBlocked = yes; refreshPage() }
+        }, 48, 100)
+        body.add(bar)
+        body.add(label("近 24 小时内最新 200 条，点按记录添加规则", 13, muted), 40)
+    }
+
+    private fun connect() {
+        val consent = VpnService.prepare(this)
+        if (consent != null) startActivityForResult(consent, 51)
+        else startForegroundService(Intent(this, LeafVpn::class.java))
+    }
+    override fun onActivityResult(request: Int, result: Int, intent: Intent?) {
+        super.onActivityResult(request, result, intent)
+        if (request == 51 && result == RESULT_OK) startForegroundService(Intent(this, LeafVpn::class.java))
+    }
+    private fun stopVpn() {
+        startService(Intent(this, LeafVpn::class.java).setAction(LeafVpn.ACTION_STOP))
+    }
+
+    private var entries: List<Any> = emptyList()
+    private fun setRows(data: List<Any>, message: String) {
+        entries = data
+        empty.text = message
+        empty.visibility = if (data.isEmpty()) View.VISIBLE else View.GONE
+        (list.adapter as Rows).notifyDataSetChanged()
+    }
+    private fun refreshPage() {
+        val token = ++revision
+        if (tab == 2) {
+            setRows(store.rules.entries, "还没有规则\n可以从日志中点选域名")
+            return
+        }
+        if (tab == 0) {
+            val state = LeafVpn.state
+            stateText.text = state
+            subtitle.text = when {
+                state == LeafVpn.PAUSED -> "其他 VPN 正在使用，断开后尝试恢复"
+                state == LeafVpn.CONSENT -> "系统需要再次确认本地 VPN 权限"
+                state == LeafVpn.ON && LeafVpn.privateDns -> "指定的私人 DNS 可能绕过本地规则"
+                state == LeafVpn.ON -> "只处理 DNS 查询，其他流量直连"
+                else -> "使用本地 VPN 拦截域名，记录保存在手机上"
+            }
+            power.text = when (state) {
+                LeafVpn.ON -> "停止防护"
+                LeafVpn.PAUSED -> "停止等待"
+                LeafVpn.CONSENT -> "重新授权"
+                else -> "开启防护"
+            }
+            status.visibility = if (state == LeafVpn.CONSENT || state == "启动失败") View.VISIBLE else View.GONE
+            ruleCount.text = store.rules.entries.count { it.enabled }.toString()
+        }
+        store.load(if (tab == 0) "" else search, tab == 1 && onlyBlocked) { result ->
+            runOnUiThread {
+                if (revision != token || isDestroyed) return@runOnUiThread
+                if (tab == 0) {
+                    total.text = result.total.toString()
+                    denied.text = result.blocked.toString()
+                }
+                setRows(if (tab == 0) result.rows.take(12) else result.rows,
+                    if (tab == 0) "暂无查询记录\n开启防护后访问一个新网站" else "暂无匹配记录")
+            }
+        }
+    }
+
+    private inner class Rows : BaseAdapter() {
+        override fun getCount() = entries.size
+        override fun getItem(position: Int) = entries[position]
+        override fun getItemId(position: Int) = position.toLong()
+        override fun getView(position: Int, convert: View?, parent: ViewGroup): View {
+            val row = box(true).apply { round(white); pad(13, 12) }
+            val text = box()
+            row.add(text, -2, 0, 1f)
+            when (val data = entries[position]) {
+                is Lookup -> {
+                    text.add(label(data.host, 15, ink, true))
+                    val type = when (data.type) { 1 -> "A"; 28 -> "AAAA"; 65 -> "HTTPS"; else -> "类型 " + data.type }
+                    text.add(label(times.format(Instant.ofEpochMilli(data.time)) + "   " + type + "   " +
+                        store.origin(data.uid).label, 12, muted), gap = 4)
+                    val tag = when {
+                        data.denied -> "已拦截"
+                        data.code == 0 -> "已放行"
+                        data.code == 3 -> "无域名"
+                        data.code == -1 -> "超时"
+                        else -> "错误 " + data.code
+                    }
+                    row.add(label(tag, 12, if (data.denied) coral else teal, true).apply {
+                        gravity = Gravity.CENTER; round(if (data.denied) 0xffffebe1.toInt() else pale, 10)
+                    }, 30, 60)
+                }
+                is Rule -> {
+                    text.add(label(data.title(), 16, if (data.enabled) ink else muted, true))
+                    text.add(label((if (data.deny) "拦截" else "放行") + "  ·  " +
+                        data.pkg.ifEmpty { "所有应用" }, 13, if (data.deny) coral else teal), gap = 3)
+                    row.add(Switch(this@Main).apply {
+                        isFocusable = false; isChecked = data.enabled; contentDescription = data.host
+                        setOnCheckedChangeListener { _, on ->
+                            store.update(data, data.copy(enabled = on)); refreshPage()
+                        }
+                    }, 48, 56)
+                }
+            }
+            return row
+        }
+    }
+
+    private fun editor(old: Rule? = null, seed: String = "", origin: Origin? = null) {
+        val content = box().apply { pad(20, 12) }
+        val field = input("例如 example.com", old?.host ?: seed)
+        content.add(field, 50)
+        fun check(title: String, checked: Boolean) = CheckBox(this).apply {
+            text = title; isChecked = checked; setTextColor(ink); textSize = 15f
+            content.add(this, 48)
+        }
+        val children = check("包含所有子域名", old?.suffix == true)
+        val allow = check("放行此域名", old?.deny == false)
+        val scope = input("应用包名，留空对所有应用生效", old?.pkg ?: "")
+        content.add(label("应用范围", 14, ink, true), gap = 8)
+        content.add(scope, 48, gap = 6)
+        if (origin != null) {
+            val pkg = origin.names.singleOrNull()
+            if (pkg != null) content.add(button("仅限 " + origin.label) { scope.setText(pkg) }, 46, gap = 8)
+            else content.add(label(origin.label + "，无法唯一确定来源应用", 13, muted), gap = 8)
+        }
+        content.add(label("应用专属规则优先，随后匹配最具体的域名。已缓存的结果可能暂时有效。", 13, muted), gap = 12)
+        val dlg = AlertDialog.Builder(this)
+            .setTitle(if (old != null) "编辑规则" else "添加规则")
+            .setView(ScrollView(this).apply { addView(content) })
+            .setNegativeButton("取消", null).setPositiveButton("保存", null)
+        if (old != null) dlg.setNeutralButton("删除") { _, _ -> store.update(old, null); refreshPage() }
+        val dialog = dlg.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val host = runCatching { normalize(field.text.toString()) }.getOrNull()
+            if (host == null) { field.error = "请输入域名，不含协议、路径或星号"; return@setOnClickListener }
+            val pkg = scope.text.toString().trim()
+            if (pkg.isNotEmpty() && runCatching { packageManager.getApplicationInfo(pkg, 0) }.isFailure) {
+                scope.error = "没有找到此应用"; return@setOnClickListener
+            }
+            store.update(old, Rule(host, children.isChecked, !allow.isChecked, pkg, old?.enabled ?: true))
+            dialog.dismiss()
+            refreshPage()
+            Toast.makeText(this, "已保存 " + host, Toast.LENGTH_SHORT).show()
+        }
+    }
+}
