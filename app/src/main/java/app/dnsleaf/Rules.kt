@@ -23,13 +23,13 @@ fun normalize(input: String): String {
 
 // Among matching rules prefer an app over all apps, then the most specific domain.
 class Rules(val entries: List<Rule>) {
-    private val active = entries.filter { it.enabled }.groupBy { it.host }
+    private val active = entries.filter { it.enabled }.sortedBy { it.suffix }.groupBy { it.host }
     fun match(name: String, packages: List<String>): Rule? {
         val host = name.lowercase(Locale.ROOT).removeSuffix(".")
         var key = host
         var general: Rule? = null
         while (key.isNotEmpty()) {
-            for (rule in active[key].orEmpty().sortedBy { it.suffix }) {
+            for (rule in active[key].orEmpty()) {
                 if (!rule.suffix && key != host) continue
                 if (rule.pkg.isEmpty()) {
                     if (general == null) general = rule

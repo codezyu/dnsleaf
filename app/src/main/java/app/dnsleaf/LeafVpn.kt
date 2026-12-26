@@ -359,6 +359,7 @@ class LeafVpn : VpnService() {
         flusher?.shutdownNow(); flusher = null
         runCatching { tun?.close() }; tun = null; output = null
         tcpEndpoint?.clear(); tcpEndpoint = null
+        store.finishBatch()
     }
 
     companion object {

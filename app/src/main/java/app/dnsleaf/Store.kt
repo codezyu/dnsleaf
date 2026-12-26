@@ -14,7 +14,7 @@ data class Snapshot(val rows: List<Lookup>, val total: Long, val blocked: Long)
 
 class Store private constructor(private val ctx: Context) : SQLiteOpenHelper(ctx, "queries.db", null, 1) {
     private val pref = ctx.getSharedPreferences("leaf", Context.MODE_PRIVATE)
-    private val disk = Executors.newSingleThreadExecutor()
+    private val disk = Executors.newSingleThreadScheduledExecutor()
     private val cache = ConcurrentHashMap<Int, Origin>()
     @Volatile var onChange: (() -> Unit)? = null
     @Volatile var rules = Rules(readRules())
@@ -52,23 +52,42 @@ class Store private constructor(private val ctx: Context) : SQLiteOpenHelper(ctx
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE requests(t INTEGER, host TEXT, uid INTEGER, qtype INTEGER, blocked INTEGER, code INTEGER)")
+        db.execSQL("CREATE INDEX byTime ON requests(t, blocked)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
 
-    private var inserts = 0
+    // Only schedule writes on demand. Page loads often trigger many parallel queries.
+    private val pending = mutableListOf<Lookup>()
     fun record(row: Lookup) {
-        disk.execute {
-            val db = writableDatabase
-            db.insert("requests", null, ContentValues().apply {
-                put("t", row.time); put("host", row.host); put("uid", row.uid)
-                put("qtype", row.type); put("blocked", row.denied); put("code", row.code)
-            })
-            if (++inserts % 256 == 0) {
-                db.delete("requests", "t < ?", arrayOf((System.currentTimeMillis() - 86400000L).toString()))
-            }
-            onChange?.invoke()
+        synchronized(pending) {
+            pending.add(row)
+            if (pending.size == 1) disk.schedule(::flush, 350, java.util.concurrent.TimeUnit.MILLISECONDS)
         }
+    }
+
+    fun finishBatch() { disk.execute(::flush) }
+
+    private fun flush() {
+        val batch = synchronized(pending) {
+            if (pending.isEmpty()) return
+            pending.toList().also { pending.clear() }
+        }
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (row in batch) {
+                db.insert("requests", null, ContentValues().apply {
+                    put("t", row.time); put("host", row.host); put("uid", row.uid)
+                    put("qtype", row.type); put("blocked", row.denied); put("code", row.code)
+                })
+            }
+            db.delete("requests", "t < ?", arrayOf((System.currentTimeMillis() - 86400000L).toString()))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        onChange?.invoke()
     }
 
     fun load(search: String, blockedOnly: Boolean, callback: (Snapshot) -> Unit) {
