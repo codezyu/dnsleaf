@@ -32,6 +32,15 @@ class Store private constructor(private val ctx: Context) : SQLiteOpenHelper(ctx
     fun update(old: Rule?, next: Rule?) {
         val all = rules.entries.filter { it != old && (next == null || !it.sameTarget(next)) }.toMutableList()
         if (next != null) all.add(0, next)
+        saveRules(all)
+    }
+
+    fun blockDomains(domains: Set<String>) {
+        val retained = rules.entries.filterNot { it.pkg.isEmpty() && !it.suffix && it.host in domains }
+        saveRules(domains.map { Rule(it) } + retained)
+    }
+
+    private fun saveRules(all: List<Rule>) {
         rules = Rules(all)
         val json = JSONArray()
         all.forEach { json.put(JSONArray().put(it.host).put(it.suffix).put(it.deny).put(it.pkg).put(it.enabled)) }
@@ -90,7 +99,11 @@ class Store private constructor(private val ctx: Context) : SQLiteOpenHelper(ctx
         onChange?.invoke()
     }
 
-    fun load(search: String, blockedOnly: Boolean, callback: (Snapshot) -> Unit) {
+    var logLimit: Int
+        get() = pref.getInt("logLimit", 200)
+        set(value) { pref.edit().putInt("logLimit", value).apply() }
+
+    fun load(search: String, blockedOnly: Boolean, limit: Int = logLimit, callback: (Snapshot) -> Unit) {
         disk.execute {
             val db = readableDatabase
             val midnight = java.time.LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
@@ -100,8 +113,8 @@ class Store private constructor(private val ctx: Context) : SQLiteOpenHelper(ctx
             }
             val list = mutableListOf<Lookup>()
             val filter = if (blockedOnly) " AND blocked = 1" else ""
-            db.rawQuery("SELECT * FROM requests WHERE t >= ? AND instr(host,?) > 0$filter ORDER BY rowid DESC LIMIT 200",
-                arrayOf((System.currentTimeMillis() - 86400000L).toString(), search)).use {
+            db.rawQuery("SELECT * FROM requests WHERE t >= ? AND instr(host,?) > 0$filter ORDER BY rowid DESC LIMIT ?",
+                arrayOf((System.currentTimeMillis() - 86400000L).toString(), search, limit.toString())).use {
                 while (it.moveToNext()) list.add(Lookup(it.getLong(0), it.getString(1), it.getInt(2),
                     it.getInt(3), it.getInt(4) != 0, it.getInt(5)))
             }

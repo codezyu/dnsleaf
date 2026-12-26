@@ -1,0 +1,122 @@
+package app.dnsleaf
+
+import android.content.Intent
+import android.graphics.Bitmap
+import android.view.View
+import android.view.ViewGroup
+import android.view.inspector.WindowInspector
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.ListView
+import android.widget.TextView
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+class ResultsTest {
+    private val runner = InstrumentationRegistry.getInstrumentation()
+    private val context = runner.targetContext
+    private val store = Store.get(context)
+    private fun tree(view: View): List<View> = if (view is ViewGroup)
+        listOf(view) + (0 until view.childCount).flatMap { tree(view.getChildAt(it)) }
+    else listOf(view)
+    private fun views() = WindowInspector.getGlobalWindowViews().flatMap { tree(it) }
+    private fun label(text: String) = views().filterIsInstance<TextView>().last { it.text.toString() == text }
+    private fun step(action: () -> Unit) {
+        runner.runOnMainSync { action() }
+        runner.waitForIdleSync()
+    }
+    private fun start(): Main {
+        val intent = Intent(context, Main::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return (runner.startActivitySync(intent) as Main).also { runner.waitForIdleSync() }
+    }
+
+    @Test fun selectionStaysVisibleAcrossTwoHundredResults() {
+        val activity = start()
+        val rows = List(200) { Finding("tracking-$it.example", "建议拦截", "测试用域名 · 模拟分析结果") }
+        val one = rows.first().domain
+        val last = rows.last().domain
+        step { label("AI 分析").performClick() }
+        step { activity.displayAnalysis(Analysis(rows, emptyList(), false)) }
+        fun list() = views().filterIsInstance<ListView>().single()
+        fun position(): Int {
+            val action = label("拦截所选域名")
+            assertTrue(action.isShown)
+            val xy = IntArray(2)
+            action.getLocationOnScreen(xy)
+            assertTrue(xy[1] >= 0 && xy[1] + action.height <= activity.window.decorView.height)
+            return xy[1]
+        }
+        var top = -1
+        step {
+            assertFalse(label("拦截所选域名").isEnabled)
+            top = position()
+            label(one).performClick()
+            assertTrue(label("已选 1 项").isShown)
+            list().setSelection(199)
+        }
+        step {
+            assertEquals(top, position())
+            assertFalse((label(last) as CheckBox).isChecked)
+            label(last).performClick()
+            assertTrue(label("已选 2 项").isShown)
+            list().setSelection(0)
+        }
+        step {
+            assertTrue((label(one) as CheckBox).isChecked)
+            assertEquals(top, position())
+            label(one).performClick()
+            assertTrue(label("已选 1 项").isShown)
+            label(one).performClick()
+        }
+        File(context.filesDir, "selection.png").outputStream().use {
+            runner.uiAutomation.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it)
+        }
+        step { label("拦截所选域名").performClick() }
+        step { label("取消").performClick() }
+        step {
+            assertTrue(label("已选 2 项").isShown)
+            label("拦截所选域名").performClick()
+        }
+        step { label("添加").performClick() }
+        step {
+            val saved = store.rules.entries.filter { it.host.startsWith("tracking-") }
+            assertEquals(setOf(one, last), saved.map { it.host }.toSet())
+            saved.forEach {
+                assertTrue(it.deny && it.enabled)
+                store.update(it, null)
+            }
+            activity.finish()
+        }
+    }
+
+    @Test fun limitIsSharedAndAppliesToQuery() {
+        val activity = start()
+        try {
+            step { label("查询日志").performClick() }
+            step { label("最新 200 条 ▾").performClick() }
+            step {
+                views().filterIsInstance<EditText>().single { it.hint == "日志条数" }.setText("250")
+                label("应用").performClick()
+            }
+            step { label("分析日志").performClick() }
+            step { assertTrue(label("最新 250 条 ▾").isShown) }
+            val now = System.currentTimeMillis()
+            repeat(260) { store.record(Lookup(now, "limit-$it.example", 10101, 1, false, 0)) }
+            store.finishBatch()
+            val latch = CountDownLatch(1)
+            var records = emptyList<Lookup>()
+            store.load("limit-", false) { records = it.rows; latch.countDown() }
+            assertTrue(latch.await(5, TimeUnit.SECONDS))
+            assertEquals(250, records.size)
+            assertEquals("limit-259.example", records.first().host)
+        } finally {
+            store.writableDatabase.delete("requests", "host LIKE ?", arrayOf("limit-%.example"))
+            store.logLimit = 200
+            step { activity.finish() }
+        }
+    }
+}

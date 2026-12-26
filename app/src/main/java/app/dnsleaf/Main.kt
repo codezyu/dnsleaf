@@ -128,7 +128,7 @@ class Main : Activity() {
         super.onStop()
     }
 
-    private fun showTab(which: Int) {
+    private fun showTab(which: Int, options: Boolean = false) {
         tab = which
         body.removeAllViews()
         nav.removeAllViews()
@@ -150,10 +150,15 @@ class Main : Activity() {
         head.add(label(if (tab == 0) "  " + getString(R.string.app_name) else "  " + titles[tab], 23, ink, true), 60, 0, 1f)
         if (tab == 0) head.add(button("设置", paper) { appSettings() }, 48, 58)
         if (tab == 3) head.add(button("AI 设置", paper) { settings() }, 48, 90)
-        else if (tab == 1) head.add(button("分析日志", paper) { showTab(3) }, 48, 94)
+        else if (tab == 1) head.add(button("分析日志", paper) { showTab(3, options = true) }, 48, 94)
         else head.add(button("＋ 添加规则", paper) { editor() }, 48, 104)
         body.add(head)
-        if (tab == 3) { revision++; analyzePage(); return }
+        if (tab == 3) {
+            revision++
+            val current = report
+            if (current != null && !options) resultPage(current) else analyzePage()
+            return
+        }
         when (tab) {
             0 -> overview()
             1 -> filters()
@@ -366,7 +371,39 @@ class Main : Activity() {
             setOnCheckedChangeListener { _, yes -> onlyBlocked = yes; refreshPage() }
         }, 48, 100)
         body.add(bar)
-        body.add(label("近 24 小时内最新 200 条，点按记录添加规则", 13, muted), 40)
+        body.add(logRange("点按记录添加规则") { refreshPage() }, gap = 6)
+    }
+
+    private fun logRange(scope: String, onChange: () -> Unit): LinearLayout {
+        val row = box(true)
+        row.add(label("近 24 小时" + if (scope.isEmpty()) "" else " · $scope", 13, muted), -2, 0, 1f)
+        fun caption() = "最新 ${store.logLimit} 条 ▾"
+        val edit = button(caption()) {}
+        edit.setOnClickListener {
+            val form = box().apply { pad(20, 12) }
+            val amount = input("日志条数", store.logLimit.toString()).apply {
+                inputType = InputType.TYPE_CLASS_NUMBER
+                selectAll()
+            }
+            form.add(label("查询日志和 AI 分析共用此条数，默认 200 条。", 14, muted))
+            form.add(amount, 48, gap = 10)
+            val dialog = AlertDialog.Builder(this).setTitle("日志条数").setView(form)
+                .setNegativeButton("取消", null).setPositiveButton("应用", null).show()
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val value = amount.text.toString().toIntOrNull()
+                if (value == null || value < 1) {
+                    amount.error = "请填写正整数"
+                } else {
+                    store.logLimit = value
+                    edit.text = caption()
+                    dialog.dismiss()
+                    onChange()
+                }
+            }
+        }
+        edit.pad(10, 0)
+        row.add(edit, 44, -2)
+        return row
     }
 
     private fun connect() {
@@ -416,14 +453,15 @@ class Main : Activity() {
             status.visibility = if (state == LeafVpn.CONSENT || state == "启动失败") View.VISIBLE else View.GONE
             ruleCount.text = store.rules.entries.count { it.enabled }.toString()
         }
-        store.load(if (tab == 0) "" else search, tab == 1 && onlyBlocked) { result ->
+        val limit = if (tab == 0) 12 else store.logLimit
+        store.load(if (tab == 0) "" else search, tab == 1 && onlyBlocked, limit) { result ->
             runOnUiThread {
                 if (revision != token || isDestroyed) return@runOnUiThread
                 if (tab == 0) {
                     total.text = result.total.toString()
                     denied.text = result.blocked.toString()
                 }
-                setRows(if (tab == 0) result.rows.take(12) else result.rows,
+                setRows(result.rows,
                     if (tab == 0) "暂无查询记录\n开启防护后访问一个新网站" else "暂无匹配记录")
             }
         }
@@ -516,9 +554,7 @@ class Main : Activity() {
     private var report: Analysis? = null
     private var reportTitle = ""
     private var failure = ""
-    private var selection = mutableSetOf<String>()
-    private lateinit var responseBox: LinearLayout
-    private lateinit var runButton: TextView
+    private val selection = mutableSetOf<String>()
 
     private fun settings() {
         val form = box().apply { pad(20, 10) }
@@ -567,7 +603,10 @@ class Main : Activity() {
         val page = box().apply { pad(0, 5) }
         body.add(ScrollView(this).apply { addView(page) }, 0, -1, 1f)
         val card = box().apply { round(surface); pad(14, 12) }
-        page.add(card)
+        report?.let {
+            page.add(button("返回分析结果 · 已选 ${selection.size} 项") { showTab(3) }, 48)
+        }
+        page.add(card, gap = if (report == null) 0 else 10)
         val service = Spinner(this)
         service.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item,
             listOf("OpenCode Go · 分析", "DeepSeek · 联网分析"))
@@ -577,7 +616,6 @@ class Main : Activity() {
             if (onlyBlocked) "仅拦截" else null).joinToString(" · ")
         val info = label("正在读取日志…", 19, ink, true)
         card.add(info, gap = 8)
-        card.add(label("近 24 小时 · 最新 200 条" + if (scope.isEmpty()) "" else " · $scope", 13, muted), gap = 4)
         var snapshot: LogInput? = null
         fun readLogs() {
             val token = ++revision
@@ -593,6 +631,7 @@ class Main : Activity() {
                 }
             }
         }
+        card.add(logRange(scope, ::readLogs), gap = 8)
         val controls = box(true)
         controls.add(button("查看摘要") {
             val logs = snapshot ?: return@button
@@ -610,7 +649,7 @@ class Main : Activity() {
         card.add(controls, gap = 12)
         card.add(label("点击分析会把域名、应用名称、次数、时间、查询类型、结果和提示词发送给所选服务，可能消耗额度。", 13, muted), gap = 12)
         readLogs()
-        runButton = button("开始分析日志", accent, palette.onAccent) {
+        val runButton = button("开始分析日志", accent, palette.onAccent) {
             if (busy) return@button
             val logs = snapshot ?: return@button
             if (logs.count == 0) {
@@ -630,73 +669,131 @@ class Main : Activity() {
             report = null
             analyzed = logs.domains.associateBy { it.domain }
             reportTitle = if (deep) "DeepSeek" else "OpenCode Go · $model"
-            results()
-            Thread {
-                val result = runCatching { Analyst.run(deep, logs, key, model, prompt) }
-                runOnUiThread {
-                    if (isDestroyed) return@runOnUiThread
-                    busy = false
-                    report = result.getOrNull()
-                    failure = when (val e = result.exceptionOrNull()) {
-                        null -> ""
+            showTab(3)
+            requestAnalysis(deep, logs, key, model, prompt)
+        }
+        runButton.isEnabled = !busy
+        if (busy) runButton.text = "正在分析…"
+        card.add(runButton, 50, gap = 12)
+        if (failure.isNotEmpty()) page.add(label(failure, 14, alert), gap = 12)
+    }
+
+    private fun requestAnalysis(deep: Boolean, logs: LogInput, key: String, model: String, prompt: String) {
+        Thread {
+            val result = runCatching { Analyst.run(deep, logs, key, model, prompt) }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                busy = false
+                result.onSuccess { displayAnalysis(it) }.onFailure { e ->
+                    failure = when (e) {
                         is IllegalStateException -> e.message ?: "未获得模型回复"
                         is java.net.SocketTimeoutException -> "请求超时，请检查服务端用量"
                         is java.io.IOException -> "无法连接所选服务，请检查网络"
                         else -> "无法解析模型回复，请调整提示词或重试"
                     }
-                    if (tab == 3) results()
+                    if (tab == 3) showTab(3)
                 }
-            }.start()
-        }
-        card.add(runButton, 50, gap = 12)
-        responseBox = box()
-        page.add(responseBox, gap = 12)
-        results()
+            }
+        }.start()
     }
 
-    private fun results() {
-        responseBox.removeAllViews()
-        runButton.isEnabled = !busy
-        runButton.text = if (busy) "正在分析…" else "开始分析日志"
-        if (failure.isNotEmpty()) responseBox.add(label(failure, 14, alert))
-        val analysis = report ?: return
-        responseBox.add(label("$reportTitle · ${analyzed.size} 个域名", 16, ink, true))
-        if (reportTitle == "DeepSeek") responseBox.add(label(
-            if (analysis.searched) "已联网检索 · ${analysis.sources.size} 条来源" else "未检测到联网搜索记录",
-            13, muted), gap = 4)
-        for (item in analysis.rows.sortedBy { it.action != "建议拦截" }) {
-            val card = box().apply { round(surface); pad(12, 12) }
-            val check = CheckBox(this).apply {
-                text = item.domain; setTextColor(ink); textSize = 16f
-                isChecked = item.domain in selection
-                setOnCheckedChangeListener { _, on -> if (on) selection.add(item.domain) else selection.remove(item.domain) }
-            }
-            card.add(check)
-            analyzed[item.domain]?.let { card.add(label(it.summary, 13, muted), gap = 3) }
-            card.add(label(item.action, 14, if (item.action == "建议拦截") alert else accent, true), gap = 4)
-            card.add(label(item.reason, 14, muted), gap = 5)
-            responseBox.add(card, gap = 8)
-        }
-        responseBox.add(button("拦截勾选的域名", accent, palette.onAccent) {
-            if (selection.isEmpty()) {
-                Toast.makeText(this, "请先勾选域名", Toast.LENGTH_SHORT).show()
-                return@button
-            }
+    internal fun displayAnalysis(analysis: Analysis) {
+        report = analysis
+        if (tab == 3) showTab(3)
+    }
+
+    private fun resultPage(analysis: Analysis) {
+        val header = box(true)
+        val summary = box()
+        summary.add(label("分析结果 · ${analysis.rows.size} 个域名", 17, ink, true))
+        val provider = if (reportTitle != "DeepSeek") reportTitle else
+            if (analysis.searched) "DeepSeek · 已检索 · ${analysis.sources.size} 条来源" else "DeepSeek · 未检测到联网搜索"
+        if (provider.isNotEmpty()) summary.add(label(provider, 12, muted), gap = 2)
+        header.add(summary, -2, 0, 1f)
+        header.add(button("分析选项") { showTab(3, options = true) }, 44, 90)
+        body.add(header, gap = 4)
+
+        val count = label("", 15, ink, true)
+        val block = button("拦截所选域名", accent, palette.onAccent) {
+            val chosen = selection.toSet()
             AlertDialog.Builder(this).setTitle("为所有应用添加精确拦截规则？")
-                .setMessage("将替换同域名的全局精确规则。\n\n" + selection.joinToString("\n"))
+                .setMessage("将替换同域名的全局精确规则。\n\n" + chosen.joinToString("\n"))
                 .setNegativeButton("取消", null).setPositiveButton("添加") { _, _ ->
-                    selection.forEach { store.update(null, Rule(it)) }
+                    store.blockDomains(chosen)
                     selection.clear()
                     showTab(2)
                 }.show()
-        }, 48, gap = 12)
-        analysis.sources.forEach { source ->
-            val link = label("↗  " + source.title + "\n" + source.url, 13, accent)
-            link.setOnClickListener {
-                runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(source.url))) }
+        }
+        fun updateBar() {
+            count.text = "已选 ${selection.size} 项"
+            block.isEnabled = selection.isNotEmpty()
+            block.alpha = if (block.isEnabled) 1f else 0.45f
+        }
+        val results = ListView(this).apply {
+            divider = null
+            dividerHeight = dp(8)
+            pad(0, 8)
+            clipToPadding = false
+            analysis.sources.forEach { source ->
+                val link = label("↗  " + source.title + "\n" + source.url, 13, accent)
+                link.pad(8, 8)
+                link.setOnClickListener {
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(source.url))) }
+                }
+                addFooterView(link, null, false)
             }
-            responseBox.add(link, gap = 14)
+            adapter = Findings(analysis.rows.sortedBy { it.action != "建议拦截" }, ::updateBar)
+        }
+        body.add(results, 0, -1, 1f, gap = 6)
+        val bar = box(true).apply { round(surface); pad(12, 8) }
+        bar.add(count, 48, 0, 1f)
+        bar.add(block, 48, 0, 1.45f)
+        body.add(bar, gap = 6)
+        updateBar()
+    }
+
+    private inner class Findings(
+        val rows: List<Finding>, val onSelection: () -> Unit
+    ) : BaseAdapter() {
+        override fun getCount() = rows.size
+        override fun getItem(position: Int) = rows[position]
+        override fun getItemId(position: Int) = position.toLong()
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val row = convertView?.tag as? FindingRow ?: FindingRow()
+            row.bind(rows[position], onSelection)
+            return row.card
         }
     }
 
+    private inner class FindingRow {
+        val card = box().apply { round(surface); pad(12, 10) }
+        private val check = CheckBox(this@Main).apply { setTextColor(ink); textSize = 16f }
+        private val origin = label("", 13, muted)
+        private val action = label("", 14, accent, true)
+        private val reason = label("", 14, muted)
+
+        init {
+            card.tag = this
+            card.add(check)
+            card.add(origin, gap = 3)
+            card.add(action, gap = 4)
+            card.add(reason, gap = 5)
+        }
+
+        fun bind(item: Finding, onSelection: () -> Unit) {
+            check.setOnCheckedChangeListener(null)
+            check.text = item.domain
+            check.isChecked = item.domain in selection
+            check.setOnCheckedChangeListener { _, on ->
+                if (on) selection.add(item.domain) else selection.remove(item.domain)
+                onSelection()
+            }
+            origin.text = analyzed[item.domain]?.summary
+            origin.visibility = if (origin.text.isNullOrEmpty()) View.GONE else View.VISIBLE
+            action.text = item.action
+            action.setTextColor(if (item.action == "建议拦截") alert else accent)
+            reason.text = item.reason
+        }
+    }
 }
