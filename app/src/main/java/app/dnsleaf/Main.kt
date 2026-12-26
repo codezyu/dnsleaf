@@ -106,7 +106,7 @@ class Main : Activity() {
         window.insetsController?.setSystemBarsAppearance(if (palette.dark) 0 else 24, 24)
         search = saved?.getString("search").orEmpty()
         onlyBlocked = saved?.getBoolean("onlyBlocked") ?: false
-        showTab(saved?.getInt("tab") ?: 0)
+        showTab(saved?.getInt("tab") ?: if (intent.action == AnalysisService.OPEN_ANALYSIS) 3 else 0)
         if (LeafVpn.state == LeafVpn.OFF && getSharedPreferences("vpn", MODE_PRIVATE).getBoolean("wanted", false))
             startForegroundService(Intent(this, LeafVpn::class.java).setAction(LeafVpn.RESTORE))
     }
@@ -117,13 +117,27 @@ class Main : Activity() {
         out.putBoolean("onlyBlocked", onlyBlocked)
         super.onSaveInstanceState(out)
     }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == AnalysisService.OPEN_ANALYSIS) showTab(3)
+    }
+
+    private var lastShown: Report? = null
+    private var lastBusy = false
+    private fun analysisChanged() {
+        if (tab == 3 && (lastShown !== ManualAnalysis.report || lastBusy != busy)) showTab(3)
+    }
+
     override fun onStart() {
         super.onStart()
         store.onChange = { ui.post(schedule) }
+        ManualAnalysis.onChange = ::analysisChanged
+        analysisChanged()
         refreshPage()
     }
     override fun onStop() {
         store.onChange = null
+        ManualAnalysis.onChange = null
         ui.removeCallbacksAndMessages(null)
         super.onStop()
     }
@@ -155,6 +169,9 @@ class Main : Activity() {
         body.add(head)
         if (tab == 3) {
             revision++
+            ManualAnalysis.restore(this)
+            lastShown = ManualAnalysis.report
+            lastBusy = busy
             val current = report
             if (current != null && !options) resultPage(current) else analyzePage()
             return
@@ -206,6 +223,7 @@ class Main : Activity() {
             .setView(panel).setNegativeButton("关闭", null).create()
         panel.add(button("配色") { dialog.dismiss(); choosePalette() }, 48)
         panel.add(button("AI 设置") { dialog.dismiss(); settings() }, 48, gap = 8)
+        panel.add(button("后台运行") { dialog.dismiss(); backgroundSettings() }, 48, gap = 8)
         panel.add(label("蓝鲸 · Baleen    v${updates.installed}", 14, muted), gap = 20)
         val check = button("检查更新", accent, palette.onAccent) {}
         check.setOnClickListener {
@@ -223,6 +241,32 @@ class Main : Activity() {
             }
         }
         panel.add(check, 48, gap = 8)
+        dialog.show()
+    }
+
+    private fun backgroundSettings() {
+        val panel = box().apply { pad(20, 12) }
+        val dialog = AlertDialog.Builder(this).setTitle("后台运行")
+            .setView(ScrollView(this).apply { addView(panel) }).setNegativeButton("关闭", null).create()
+        panel.add(label("开启防护后可以切换应用或锁屏。手动开始的 AI 分析会独立运行，完成后停止。", 15, ink))
+        panel.add(label("如果划掉应用后防护中断，可在应用信息中将省电策略设为「无限制」或「不限制」。系统强制停止应用会终止正在运行的任务。", 14, muted), gap = 10)
+        panel.add(button("打开应用信息") {
+            dialog.dismiss()
+            startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                android.net.Uri.parse("package:$packageName")))
+        }, 48, gap = 12)
+        panel.add(button("运行通知设置") {
+            dialog.dismiss()
+            if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
+                !appearance.getBoolean("askedNotification", false)) {
+                appearance.edit().putBoolean("askedNotification", true).apply()
+                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 71)
+            } else {
+                startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName))
+            }
+        }, 48, gap = 8)
         dialog.show()
     }
 
@@ -549,11 +593,10 @@ class Main : Activity() {
 
     private val keys by lazy { Keys(this) }
     private val aiPrefs by lazy { getSharedPreferences("analysis", MODE_PRIVATE) }
-    private var analyzed = emptyMap<String, DomainQueries>()
-    private var busy = false
-    private var report: Analysis? = null
-    private var reportTitle = ""
-    private var failure = ""
+    private val busy get() = ManualAnalysis.running
+    private val report get() = ManualAnalysis.report?.result
+    private val reportTitle get() = ManualAnalysis.report?.title.orEmpty()
+    private val failure get() = ManualAnalysis.failure
     private val selection = mutableSetOf<String>()
 
     private fun settings() {
@@ -663,43 +706,17 @@ class Main : Activity() {
             if (key.isNullOrBlank()) { settings(); return@button }
             val model = keys.model
             val prompt = Analyst.prompt(aiPrefs.getString("prompt", null))
-            busy = true
             selection.clear()
-            failure = ""
-            report = null
-            analyzed = logs.domains.associateBy { it.domain }
-            reportTitle = if (deep) "DeepSeek" else "OpenCode Go · $model"
-            showTab(3)
-            requestAnalysis(deep, logs, key, model, prompt)
+            ManualAnalysis.launch(this) {
+                val result = Analyst.run(deep, logs, key, model, prompt)
+                Report(if (deep) "DeepSeek" else "OpenCode Go · $model",
+                    logs.domains.associate { it.domain to it.summary }, result)
+            }
         }
         runButton.isEnabled = !busy
-        if (busy) runButton.text = "正在分析…"
+        if (busy) runButton.text = "正在后台分析…"
         card.add(runButton, 50, gap = 12)
         if (failure.isNotEmpty()) page.add(label(failure, 14, alert), gap = 12)
-    }
-
-    private fun requestAnalysis(deep: Boolean, logs: LogInput, key: String, model: String, prompt: String) {
-        Thread {
-            val result = runCatching { Analyst.run(deep, logs, key, model, prompt) }
-            runOnUiThread {
-                if (isDestroyed) return@runOnUiThread
-                busy = false
-                result.onSuccess { displayAnalysis(it) }.onFailure { e ->
-                    failure = when (e) {
-                        is IllegalStateException -> e.message ?: "未获得模型回复"
-                        is java.net.SocketTimeoutException -> "请求超时，请检查服务端用量"
-                        is java.io.IOException -> "无法连接所选服务，请检查网络"
-                        else -> "无法解析模型回复，请调整提示词或重试"
-                    }
-                    if (tab == 3) showTab(3)
-                }
-            }
-        }.start()
-    }
-
-    internal fun displayAnalysis(analysis: Analysis) {
-        report = analysis
-        if (tab == 3) showTab(3)
     }
 
     private fun resultPage(analysis: Analysis) {
@@ -789,7 +806,7 @@ class Main : Activity() {
                 if (on) selection.add(item.domain) else selection.remove(item.domain)
                 onSelection()
             }
-            origin.text = analyzed[item.domain]?.summary
+            origin.text = ManualAnalysis.report?.summaries?.get(item.domain)
             origin.visibility = if (origin.text.isNullOrEmpty()) View.GONE else View.VISIBLE
             action.text = item.action
             action.setTextColor(if (item.action == "建议拦截") alert else accent)

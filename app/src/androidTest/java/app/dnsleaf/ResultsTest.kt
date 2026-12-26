@@ -35,12 +35,34 @@ class ResultsTest {
     }
 
     @Test fun selectionStaysVisibleAcrossTwoHundredResults() {
-        val activity = start()
+        val first = start()
         val rows = List(200) { Finding("tracking-$it.example", "建议拦截", "测试用域名 · 模拟分析结果") }
         val one = rows.first().domain
         val last = rows.last().domain
         step { label("AI 分析").performClick() }
-        step { activity.displayAnalysis(Analysis(rows, emptyList(), false)) }
+        val began = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        step {
+            ManualAnalysis.launch(first) {
+                began.countDown()
+                check(finish.await(12, TimeUnit.SECONDS))
+                Report("模拟分析", emptyMap(), Analysis(rows, emptyList(), false))
+            }
+        }
+        assertTrue(began.await(5, TimeUnit.SECONDS))
+        step { first.finishAndRemoveTask() }
+        assertTrue(ManualAnalysis.running)
+        finish.countDown()
+        val completed = CountDownLatch(1)
+        step {
+            if (!ManualAnalysis.running) completed.countDown()
+            else ManualAnalysis.onChange = { completed.countDown() }
+        }
+        assertTrue(completed.await(5, TimeUnit.SECONDS))
+        val saved = context.getSharedPreferences("last-analysis", 0).getString("result", null)
+        assertEquals(200, Report.decode(requireNotNull(saved)).result.rows.size)
+        val activity = start()
+        step { label("AI 分析").performClick() }
         fun list() = views().filterIsInstance<ListView>().single()
         fun position(): Int {
             val action = label("拦截所选域名")
@@ -90,6 +112,7 @@ class ResultsTest {
                 store.update(it, null)
             }
             activity.finish()
+            ManualAnalysis.clear(context)
         }
     }
 
