@@ -1,4 +1,4 @@
-DNSLeaf includes DNS packet and TCP handling code from Jiumi 0.9.0.
+Baleen includes DNS packet and TCP handling code from Jiumi 0.9.0.
 Jiumi
 Copyright 2026 ybblab
 

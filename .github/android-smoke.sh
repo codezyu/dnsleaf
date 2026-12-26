@@ -35,7 +35,7 @@ adb shell wm dismiss-keyguard
 adb shell settings put global window_animation_scale 0
 adb shell settings put global transition_animation_scale 0
 adb shell settings put global animator_duration_scale 0
-timeout 45 adb install -r -t DNSLeaf-debug.apk
+timeout 45 adb install -r -t Baleen-debug.apk
 timeout 45 adb install -r -t app-debug-androidTest.apk
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard

@@ -1,4 +1,4 @@
-name: DNSLeaf · 更新 Release 下载链接
+name: Baleen · 更新 Release 下载链接
 on:
   workflow_call:
     inputs:
@@ -28,8 +28,8 @@ jobs:
           asset() {
             jq -er --arg name "$1" '.assets[] | select(.name == $name) | .browser_download_url' release.json
           }
-          apk=$(asset DNSLeaf.apk)
-          checksum=$(asset DNSLeaf.apk.sha256)
+          apk=$(asset Baleen.apk)
+          checksum=$(asset Baleen.apk.sha256)
           printf '[加速下载 APK（GH-Proxy）](https://gh-proxy.com/%s) · [GitHub 直链](%s) · [SHA-256 校验文件](%s)\n' \
             "$apk" "$apk" "$checksum" | tee links.md >> "$GITHUB_STEP_SUMMARY"
 

@@ -1,0 +1,86 @@
+<resources>
+    <style name="Leaf0" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#4359D2</item>
+        <item name="android:colorControlActivated">#4359D2</item>
+        <item name="android:colorBackground">#F3F5FB</item>
+        <item name="android:windowBackground">#F3F5FB</item>
+        <item name="android:alertDialogTheme">@style/Dialog0</item>
+    </style>
+    <style name="Dialog0" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#4359D2</item>
+        <item name="android:colorBackground">#FFFFFF</item>
+        <item name="android:textColorPrimary">#182341</item>
+    </style>
+    <style name="Leaf1" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#8CCBFF</item>
+        <item name="android:colorControlActivated">#8CCBFF</item>
+        <item name="android:colorBackground">#0D1421</item>
+        <item name="android:windowBackground">#0D1421</item>
+        <item name="android:alertDialogTheme">@style/Dialog1</item>
+    </style>
+    <style name="Dialog1" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#8CCBFF</item>
+        <item name="android:colorBackground">#172234</item>
+        <item name="android:textColorPrimary">#EBF2FF</item>
+    </style>
+    <style name="Leaf2" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#222426</item>
+        <item name="android:colorControlActivated">#222426</item>
+        <item name="android:colorBackground">#F1F1F0</item>
+        <item name="android:windowBackground">#F1F1F0</item>
+        <item name="android:alertDialogTheme">@style/Dialog2</item>
+    </style>
+    <style name="Dialog2" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#222426</item>
+        <item name="android:colorBackground">#FFFFFF</item>
+        <item name="android:textColorPrimary">#202122</item>
+    </style>
+    <style name="Leaf3" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#AD4925</item>
+        <item name="android:colorControlActivated">#AD4925</item>
+        <item name="android:colorBackground">#F8F3ED</item>
+        <item name="android:windowBackground">#F8F3ED</item>
+        <item name="android:alertDialogTheme">@style/Dialog3</item>
+    </style>
+    <style name="Dialog3" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#AD4925</item>
+        <item name="android:colorBackground">#FFFDF9</item>
+        <item name="android:textColorPrimary">#422D26</item>
+    </style>
+    <style name="Leaf4" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#7653B6</item>
+        <item name="android:colorControlActivated">#7653B6</item>
+        <item name="android:colorBackground">#F6F4FC</item>
+        <item name="android:windowBackground">#F6F4FC</item>
+        <item name="android:alertDialogTheme">@style/Dialog4</item>
+    </style>
+    <style name="Dialog4" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#7653B6</item>
+        <item name="android:colorBackground">#FFFFFF</item>
+        <item name="android:textColorPrimary">#302644</item>
+    </style>
+    <style name="Leaf5" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#F3C362</item>
+        <item name="android:colorControlActivated">#F3C362</item>
+        <item name="android:colorBackground">#151515</item>
+        <item name="android:windowBackground">#151515</item>
+        <item name="android:alertDialogTheme">@style/Dialog5</item>
+    </style>
+    <style name="Dialog5" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#F3C362</item>
+        <item name="android:colorBackground">#242424</item>
+        <item name="android:textColorPrimary">#F6F3EC</item>
+    </style>
+    <style name="Ocean" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#0868A2</item>
+        <item name="android:colorControlActivated">#0868A2</item>
+        <item name="android:colorBackground">#EFF7FA</item>
+        <item name="android:windowBackground">#EFF7FA</item>
+        <item name="android:alertDialogTheme">@style/OceanDialog</item>
+    </style>
+    <style name="OceanDialog" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#0868A2</item>
+        <item name="android:colorBackground">#FFFFFF</item>
+        <item name="android:textColorPrimary">#0A3451</item>
+    </style>
+</resources>

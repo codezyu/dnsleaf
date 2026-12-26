@@ -3,7 +3,6 @@ package app.dnsleaf
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
-import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.VpnService
@@ -21,14 +20,15 @@ import java.time.format.DateTimeFormatter
 class Main : Activity() {
     private val store by lazy { Store.get(this) }
     private val ui = Handler(Looper.getMainLooper())
-    private val ink = Color.rgb(19, 45, 46)
-    private val muted = Color.rgb(81, 103, 105)
-    private val teal = Color.rgb(0, 100, 88)
-    private val pale = Color.rgb(224, 241, 235)
-    private val paper = Color.rgb(244, 247, 246)
-    private val coral = Color.rgb(177, 61, 36)
-    private val lime = Color.rgb(202, 248, 169)
-    private val white = Color.WHITE
+    private val appearance by lazy { getSharedPreferences("appearance", MODE_PRIVATE) }
+    private val palette by lazy { palettes[appearance.getInt("palette", 0)] }
+    private val ink get() = palette.ink
+    private val muted get() = palette.muted
+    private val accent get() = palette.accent
+    private val tint get() = palette.tint
+    private val paper get() = palette.paper
+    private val alert get() = palette.alert
+    private val surface get() = palette.card
     private val times = DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneId.systemDefault())
     private var tab = 0
     private var onlyBlocked = false
@@ -70,7 +70,7 @@ class Main : Activity() {
             if (bold) setTypeface(typeface, Typeface.BOLD)
             gravity = Gravity.CENTER_VERTICAL
         }
-    private fun button(value: String, bg: Int = pale, fg: Int = teal, action: () -> Unit) =
+    private fun button(value: String, bg: Int = tint, fg: Int = accent, action: () -> Unit) =
         label(value, 15, fg, true).apply {
             gravity = Gravity.CENTER
             round(bg, 14)
@@ -84,10 +84,11 @@ class Main : Activity() {
     }
 
     override fun onCreate(saved: Bundle?) {
+        setTheme(palette.theme)
         super.onCreate(saved)
         window.setDecorFitsSystemWindows(false)
         window.statusBarColor = paper
-        window.navigationBarColor = white
+        window.navigationBarColor = surface
         val root = box()
         root.setBackgroundColor(paper)
         root.setOnApplyWindowInsetsListener { v, insets ->
@@ -96,11 +97,12 @@ class Main : Activity() {
             insets
         }
         body = box().apply { pad(18, 0) }
-        nav = box(true).apply { pad(12, 8); setBackgroundColor(white) }
+        nav = box(true).apply { pad(12, 8); setBackgroundColor(surface) }
         root.add(body, 0, -1, 1f)
         root.add(nav, 66)
         setContentView(root)
-        window.insetsController?.setSystemBarsAppearance(24, 24)
+        window.insetsController?.setSystemBarsAppearance(if (palette.dark) 0 else 24, 24)
+        draft = saved?.getString("draft").orEmpty()
         showTab(saved?.getInt("tab") ?: 0)
         if (LeafVpn.state == LeafVpn.OFF && getSharedPreferences("vpn", MODE_PRIVATE).getBoolean("wanted", false))
             startForegroundService(Intent(this, LeafVpn::class.java).setAction(LeafVpn.RESTORE))
@@ -108,6 +110,7 @@ class Main : Activity() {
 
     override fun onSaveInstanceState(out: Bundle) {
         out.putInt("tab", tab)
+        out.putString("draft", draft)
         super.onSaveInstanceState(out)
     }
     override fun onStart() {
@@ -127,13 +130,18 @@ class Main : Activity() {
         nav.removeAllViews()
         val titles = listOf("概览", "查询日志", "规则", "AI 分析")
         for ((i, title) in titles.withIndex()) {
-            nav.add(button(title, if (tab == i) pale else white, if (tab == i) teal else muted) {
+            nav.add(button(title, if (tab == i) tint else surface, if (tab == i) accent else muted) {
                 if (tab != i) { search = ""; onlyBlocked = false; showTab(i) }
             }, 48, 0, 1f)
         }
         val head = box(true)
-        head.add(ImageView(this).apply { setImageResource(R.drawable.leaf) }, 34, 34)
-        head.add(label(if (tab == 0) "  叶盾" else "  " + titles[tab], 23, ink, true), 60, 0, 1f)
+        head.add(ImageView(this).apply {
+            setImageResource(R.drawable.baleen)
+            round(palette.paper, 10)
+            clipToOutline = true
+        }, 34, 34)
+        head.add(label(if (tab == 0) "  " + getString(R.string.app_name) else "  " + titles[tab], 23, ink, true), 60, 0, 1f)
+        if (tab == 0) head.add(button("配色", paper) { choosePalette() }, 48, 58)
         if (tab == 3) head.add(button("AI 设置", paper) { settings() }, 48, 90)
         else head.add(button("＋ 添加规则", paper) { editor() }, 48, 104)
         body.add(head)
@@ -167,35 +175,62 @@ class Main : Activity() {
         refreshPage()
     }
 
+    private fun choosePalette() {
+        val options = box().apply { pad(14, 8) }
+        val dialog = AlertDialog.Builder(this).setTitle("选择配色")
+            .setView(ScrollView(this).apply { addView(options) })
+            .setNegativeButton("关闭", null).create()
+        palettes.forEachIndexed { index, colors ->
+            val option = box(true).apply { round(colors.paper, 14); pad(12, 8) }
+            val sample = label("●", 22, colors.accent).apply {
+                gravity = Gravity.CENTER
+                round(colors.tint, 10)
+            }
+            option.add(sample, 36, 36)
+            option.add(label("   " + colors.title, 16, colors.ink, true), 40, 0, 1f)
+            option.add(label(if (colors == palette) "✓ 已选" else "选择", 14, colors.accent, true))
+            option.contentDescription = colors.title
+            option.setOnClickListener {
+                dialog.dismiss()
+                if (colors != palette) {
+                    appearance.edit().putInt("palette", index).apply()
+                    recreate()
+                }
+            }
+            options.add(option, 62, gap = 7)
+        }
+        dialog.show()
+    }
+
     private fun overview() {
-        val panel = box().apply { round(teal, 24); pad(19, 18) }
-        stateText = label("", 25, white, true)
-        subtitle = label("", 14, pale)
+        val panel = box().apply { round(palette.hero, 24); pad(19, 18) }
+        stateText = label("", 25, palette.heading, true)
+        subtitle = label("", 14, muted)
         panel.add(stateText)
         panel.add(subtitle, gap = 6)
-        power = button("", lime, ink) {
+        power = button("", accent, palette.onAccent) {
             when (LeafVpn.state) {
                 LeafVpn.OFF, LeafVpn.CONSENT, "启动失败" -> connect()
                 else -> stopVpn()
             }
         }
         panel.add(power, 48, gap = 16)
-        status = button("停止等待", teal, white) { stopVpn() }
+        status = button("停止等待", palette.hero, accent) { stopVpn() }
         panel.add(status, 42)
         body.add(panel, gap = 6)
-        val metrics = box(true).apply { round(white); pad(4, 14) }
+        val metrics = box(true).apply { round(surface); pad(4, 14) }
         fun metric(title: String, color: Int, dest: Int): TextView {
             val stack = box()
             val text = label("0", 23, color, true).apply { gravity = Gravity.CENTER }
             stack.add(text)
             stack.add(label(title, 13, muted).apply { gravity = Gravity.CENTER }, gap = 3)
             metrics.add(stack, -2, 0, 1f)
-            stack.setOnClickListener { onlyBlocked = color == coral; showTab(dest) }
+            stack.setOnClickListener { onlyBlocked = color == alert; showTab(dest) }
             return text
         }
         total = metric("今日查询", ink, 1)
-        denied = metric("今日拦截", coral, 1)
-        ruleCount = metric("生效规则", teal, 2)
+        denied = metric("今日拦截", alert, 1)
+        ruleCount = metric("生效规则", accent, 2)
         body.add(metrics, gap = 12)
         val logHead = box(true)
         logHead.add(label("最近查询", 18, ink, true), 48, 0, 1f)
@@ -206,7 +241,7 @@ class Main : Activity() {
     private fun filters() {
         val bar = box(true)
         val field = input("搜索域名", search)
-        field.round(white)
+        field.round(surface)
         field.imeOptions = EditorInfo.IME_ACTION_DONE
         field.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -218,7 +253,7 @@ class Main : Activity() {
         })
         bar.add(field, 48, 0, 1f)
         bar.add(CheckBox(this).apply {
-            text = "仅拦截"; setTextColor(teal); isChecked = onlyBlocked
+            text = "仅拦截"; setTextColor(accent); isChecked = onlyBlocked
             setOnCheckedChangeListener { _, yes -> onlyBlocked = yes; refreshPage() }
         }, 48, 100)
         body.add(bar)
@@ -289,7 +324,7 @@ class Main : Activity() {
         override fun getItem(position: Int) = entries[position]
         override fun getItemId(position: Int) = position.toLong()
         override fun getView(position: Int, convert: View?, parent: ViewGroup): View {
-            val row = box(true).apply { round(white); pad(13, 12) }
+            val row = box(true).apply { round(surface); pad(13, 12) }
             val text = box()
             row.add(text, -2, 0, 1f)
             when (val data = entries[position]) {
@@ -305,14 +340,14 @@ class Main : Activity() {
                         data.code == -1 -> "超时"
                         else -> "错误 " + data.code
                     }
-                    row.add(label(tag, 12, if (data.denied) coral else teal, true).apply {
-                        gravity = Gravity.CENTER; round(if (data.denied) 0xffffebe1.toInt() else pale, 10)
+                    row.add(label(tag, 12, if (data.denied) alert else accent, true).apply {
+                        gravity = Gravity.CENTER; round(if (data.denied) palette.onAlert else tint, 10)
                     }, 30, 60)
                 }
                 is Rule -> {
                     text.add(label(data.title(), 16, if (data.enabled) ink else muted, true))
                     text.add(label((if (data.deny) "拦截" else "放行") + "  ·  " +
-                        data.pkg.ifEmpty { "所有应用" }, 13, if (data.deny) coral else teal), gap = 3)
+                        data.pkg.ifEmpty { "所有应用" }, 13, if (data.deny) alert else accent), gap = 3)
                     row.add(Switch(this@Main).apply {
                         isFocusable = false; isChecked = data.enabled; contentDescription = data.host
                         setOnCheckedChangeListener { _, on ->
@@ -421,7 +456,7 @@ class Main : Activity() {
     private fun analyzePage() {
         val page = box().apply { pad(0, 5) }
         body.add(ScrollView(this).apply { addView(page) }, 0, -1, 1f)
-        val card = box().apply { round(white); pad(14, 12) }
+        val card = box().apply { round(surface); pad(14, 12) }
         page.add(card)
         val service = Spinner(this)
         service.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item,
@@ -463,7 +498,7 @@ class Main : Activity() {
             }
         }, 46, gap = 8)
         card.add(label("仅将上方域名和提示词发送给选定服务，可能消耗额度。建议仅供参考，不会自动拦截。", 13, muted), gap = 10)
-        runButton = button("开始分析", teal, white) {
+        runButton = button("开始分析", accent, palette.onAccent) {
             if (busy) return@button
             val deep = service.selectedItemPosition == 1
             val mode = if (deep) "deep" else "go"
@@ -509,25 +544,25 @@ class Main : Activity() {
         responseBox.removeAllViews()
         runButton.isEnabled = !busy
         runButton.text = if (busy) "正在分析…" else "开始分析"
-        if (failure.isNotEmpty()) responseBox.add(label(failure, 14, coral))
+        if (failure.isNotEmpty()) responseBox.add(label(failure, 14, alert))
         val analysis = report ?: return
         responseBox.add(label(reportTitle, 16, ink, true))
         if (reportTitle == "DeepSeek") responseBox.add(label(
             if (analysis.searched) "已联网检索 · ${analysis.sources.size} 条来源" else "未检测到联网搜索记录",
             13, muted), gap = 4)
         for (item in analysis.rows.sortedBy { it.action != "建议拦截" }) {
-            val card = box().apply { round(white); pad(12, 12) }
+            val card = box().apply { round(surface); pad(12, 12) }
             val check = CheckBox(this).apply {
                 text = item.domain; setTextColor(ink); textSize = 16f
                 isChecked = item.domain in selection
                 setOnCheckedChangeListener { _, on -> if (on) selection.add(item.domain) else selection.remove(item.domain) }
             }
             card.add(check)
-            card.add(label(item.action, 14, if (item.action == "建议拦截") coral else teal, true), gap = 4)
+            card.add(label(item.action, 14, if (item.action == "建议拦截") alert else accent, true), gap = 4)
             card.add(label(item.reason, 14, muted), gap = 5)
             responseBox.add(card, gap = 8)
         }
-        responseBox.add(button("拦截勾选的域名", teal, white) {
+        responseBox.add(button("拦截勾选的域名", accent, palette.onAccent) {
             if (selection.isEmpty()) {
                 Toast.makeText(this, "请先勾选域名", Toast.LENGTH_SHORT).show()
                 return@button
@@ -541,7 +576,7 @@ class Main : Activity() {
                 }.show()
         }, 48, gap = 12)
         analysis.sources.forEach { source ->
-            val link = label("↗  " + source.title + "\n" + source.url, 13, teal)
+            val link = label("↗  " + source.title + "\n" + source.url, 13, accent)
             link.setOnClickListener {
                 runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(source.url))) }
             }

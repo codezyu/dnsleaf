@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 ybblab
 // SPDX-License-Identifier: Apache-2.0
 
-// Adapted for DNSLeaf: app rules, foreground VPN handover, logging and IPv6 bypass.
+// Adapted for Baleen: app rules, foreground VPN handover, logging and IPv6 bypass.
 package app.dnsleaf
 
 import com.ybblab.jiumi.dns.DnsPacket
@@ -66,8 +66,8 @@ class LeafVpn : VpnService() {
     private fun notification(text: String): Notification {
         val intent = PendingIntent.getActivity(this, 0, Intent(this, Main::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        return Notification.Builder(this, "vpn").setSmallIcon(R.drawable.leaf)
-            .setContentTitle("叶盾 · $text").setContentIntent(intent).setOngoing(true)
+        return Notification.Builder(this, "vpn").setSmallIcon(R.drawable.whale_mask)
+            .setContentTitle(getString(R.string.app_name) + " · $text").setContentIntent(intent).setOngoing(true)
             .setContentText(if (text == ON) "仅接管系统 DNS 查询" else "点按查看防护状态").build()
     }
 
@@ -162,7 +162,7 @@ class LeafVpn : VpnService() {
         val fd = runCatching {
             Builder()
                 .setMtu(MTU)
-                .setSession("叶盾 DNS")
+                .setSession(getString(R.string.app_name) + " DNS")
                 .addAddress(VPN_ADDRESS, 32)
                 .addDnsServer(DNS_ADDRESS)
                 .addRoute(DNS_ADDRESS, 32)
