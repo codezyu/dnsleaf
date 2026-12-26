@@ -1,12 +1,13 @@
 package app.dnsleaf
 
 import android.content.Context
-import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import org.json.JSONArray
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.ScheduledFuture
 
 data class Lookup(val time: Long, val host: String, val uid: Int, val type: Int, val denied: Boolean, val code: Int)
 data class Origin(val names: List<String>, val label: String)
@@ -17,6 +18,7 @@ class Store private constructor(private val ctx: Context) : SQLiteOpenHelper(ctx
     private val disk = Executors.newSingleThreadScheduledExecutor()
     private val cache = ConcurrentHashMap<Int, Origin>()
     @Volatile var onChange: (() -> Unit)? = null
+    @Volatile var onLogs: (() -> Unit)? = null
     @Volatile var rules = Rules(readRules())
         private set
 
@@ -30,6 +32,10 @@ class Store private constructor(private val ctx: Context) : SQLiteOpenHelper(ctx
     }
 
     fun update(old: Rule?, next: Rule?) {
+        if (old != null && next != null && old.sameTarget(next)) {
+            saveRules(rules.entries.map { if (it == old) next else it })
+            return
+        }
         val all = rules.entries.filter { it != old && (next == null || !it.sameTarget(next)) }.toMutableList()
         if (next != null) all.add(0, next)
         saveRules(all)
@@ -94,7 +100,7 @@ class Store private constructor(private val ctx: Context) : SQLiteOpenHelper(ctx
                 val row = c.lookup()
                 val host = runCatching { normalize(row.host) }.getOrNull() ?: continue
                 if (host.endsWith(".arpa")) continue
-                if (active.match(host, origin(row.uid).names)?.deny == true) continue
+                if (active.blocks(host) { origin(row.uid).names }) continue
                 rows.add(row)
             }
         }
@@ -105,6 +111,7 @@ class Store private constructor(private val ctx: Context) : SQLiteOpenHelper(ctx
 
     fun loadAnalysis(search: String, full: Boolean, callback: (LogInput) -> Unit) {
         disk.execute {
+            flush()
             val rows = analysisRows(if (full) "" else search, if (full) -1 else logLimit)
             callback(LogInput.from(rows, ::origin))
         }
@@ -125,12 +132,24 @@ class Store private constructor(private val ctx: Context) : SQLiteOpenHelper(ctx
         } finally { db.endTransaction() }
     }
 
-    // Only schedule writes on demand. Page loads often trigger many parallel queries.
+    // The writer only wakes for actual traffic. Draining on screen entry also
+    // makes records collected in the background immediately visible.
     private val pending = mutableListOf<Lookup>()
+    private var scheduled: ScheduledFuture<*>? = null
+    private var dayStart = -1L
+    private var total = 0L
+    private var blocked = 0L
+
     fun record(row: Lookup) {
         synchronized(pending) {
             pending.add(row)
-            if (pending.size == 1) disk.schedule(::flush, 350, java.util.concurrent.TimeUnit.MILLISECONDS)
+            if (pending.size == 1) {
+                val delay = if (onLogs == null) 4000L else 400L
+                scheduled = disk.schedule(::flush, delay, TimeUnit.MILLISECONDS)
+            } else if (pending.size == 128) {
+                scheduled?.cancel(false)
+                disk.execute(::flush)
+            }
         }
     }
 
@@ -139,23 +158,47 @@ class Store private constructor(private val ctx: Context) : SQLiteOpenHelper(ctx
     private fun flush() {
         val batch = synchronized(pending) {
             if (pending.isEmpty()) return
+            scheduled?.cancel(false)
+            scheduled = null
             pending.toList().also { pending.clear() }
         }
         val db = writableDatabase
         db.beginTransaction()
         try {
-            for (row in batch) {
-                db.insert("requests", null, ContentValues().apply {
-                    put("t", row.time); put("host", row.host); put("uid", row.uid)
-                    put("qtype", row.type); put("blocked", row.denied); put("code", row.code)
-                })
+            db.compileStatement("INSERT INTO requests(t,host,uid,qtype,blocked,code) VALUES(?,?,?,?,?,?)").use { stmt ->
+                for (row in batch) {
+                    stmt.bindLong(1, row.time)
+                    stmt.bindString(2, row.host)
+                    stmt.bindLong(3, row.uid.toLong())
+                    stmt.bindLong(4, row.type.toLong())
+                    stmt.bindLong(5, if (row.denied) 1L else 0L)
+                    stmt.bindLong(6, row.code.toLong())
+                    stmt.executeInsert()
+                }
             }
             db.delete("requests", "t < ?", arrayOf((System.currentTimeMillis() - 86400000L).toString()))
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
-        onChange?.invoke()
+        if (dayStart >= 0) for (row in batch) {
+            if (row.time < dayStart) continue
+            total++
+            if (row.denied) blocked++
+        }
+        onLogs?.invoke()
+    }
+
+    // Only the single writer thread touches these counters.
+    private fun refreshDay(db: SQLiteDatabase) {
+        val midnight = java.time.LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        if (dayStart == midnight) return
+        db.rawQuery("SELECT count(*),sum(blocked) FROM requests WHERE t >= ?", arrayOf(midnight.toString())).use {
+            it.moveToFirst()
+            total = it.getLong(0)
+            blocked = it.getLong(1)
+            dayStart = midnight
+        }
     }
 
     var logLimit: Int
@@ -165,18 +208,14 @@ class Store private constructor(private val ctx: Context) : SQLiteOpenHelper(ctx
     fun load(search: String, blockedOnly: Boolean, limit: Int = logLimit, callback: (Snapshot) -> Unit) {
         disk.execute {
             val db = readableDatabase
-            val midnight = java.time.LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
-            val stats = db.rawQuery("SELECT count(*),sum(blocked) FROM requests WHERE t >= ?", arrayOf(midnight.toString())).use {
-                it.moveToFirst()
-                it.getLong(0) to it.getLong(1)
-            }
+            refreshDay(db)
             val list = mutableListOf<Lookup>()
             val filter = if (blockedOnly) " AND blocked = 1" else ""
             db.rawQuery("SELECT * FROM requests WHERE t >= ? AND instr(host,?) > 0$filter ORDER BY rowid DESC LIMIT ?",
                 arrayOf((System.currentTimeMillis() - 86400000L).toString(), search, limit.toString())).use {
                 while (it.moveToNext()) list.add(it.lookup())
             }
-            callback(Snapshot(list, stats.first, stats.second))
+            callback(Snapshot(list, total, blocked))
         }
     }
 

@@ -116,6 +116,21 @@ class ResultsTest {
         }
     }
 
+    @Test fun togglingRulesPreservesOrder() {
+        val a = Rule("a.rules.example")
+        val b = Rule("b.rules.example")
+        store.update(null, a)
+        store.update(null, b)
+        try {
+            store.update(a, a.copy(enabled = false))
+            assertEquals(listOf(b, a.copy(enabled = false)), store.rules.entries.take(2))
+            assertFalse(store.rules.blocks(a.host) { emptyList() })
+        } finally {
+            store.update(a.copy(enabled = false), null)
+            store.update(b, null)
+        }
+    }
+
     @Test fun limitIsSharedAndAppliesToQuery() {
         val activity = start()
         try {

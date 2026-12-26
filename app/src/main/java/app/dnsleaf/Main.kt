@@ -48,8 +48,25 @@ class Main : Activity() {
     private lateinit var empty: TextView
     private lateinit var status: TextView
     private val refresh = Runnable { refreshPage() }
+    private var visible = false
+    private var browsing = false
+    private var logsPending = false
+    private val refreshLogs = Runnable {
+        if (!visible || tab > 1) return@Runnable
+        if (tab == 1 && (browsing || list.canScrollVertically(-1))) {
+            logsPending = true
+        } else {
+            logsPending = false
+            refreshPage(live = true)
+        }
+    }
     private val schedule = Runnable {
-        if (!ui.hasCallbacks(refresh)) ui.postDelayed(refresh, 450)
+        if (visible && tab < 2 && !ui.hasCallbacks(refreshLogs)) ui.postDelayed(refreshLogs, 350)
+    }
+
+    private fun observeLogs() {
+        store.onLogs = if (visible && tab < 2) ({ ui.post(schedule); Unit }) else null
+        if (store.onLogs != null) store.finishBatch()
     }
 
     private fun dp(n: Int) = (n * resources.displayMetrics.density + .5f).toInt()
@@ -129,12 +146,17 @@ class Main : Activity() {
     override fun onStart() {
         super.onStart()
         (application as Baleen).restoreProtection()
-        store.onChange = { ui.post(schedule) }
+        visible = true
+        observeLogs()
+        store.onChange = { ui.post { if (visible && tab == 0) updateProtection() } }
         ManualAnalysis.onChange = ::analysisChanged
         analysisChanged()
         refreshPage()
     }
     override fun onStop() {
+        visible = false
+        if (tab != 3) revision++
+        store.onLogs = null
         store.onChange = null
         ManualAnalysis.onChange = null
         ui.removeCallbacksAndMessages(null)
@@ -142,7 +164,13 @@ class Main : Activity() {
     }
 
     private fun showTab(which: Int, options: Boolean = false) {
+        ui.removeCallbacks(refresh)
+        ui.removeCallbacks(refreshLogs)
+        logsPending = false
+        browsing = false
         tab = which
+        entries = emptyList()
+        observeLogs()
         body.removeAllViews()
         nav.removeAllViews()
         val titles = listOf("概览", "查询日志", "规则", "AI 分析")
@@ -193,6 +221,13 @@ class Main : Activity() {
             clipToPadding = false
             pad(0, 6)
             adapter = Rows()
+            if (tab < 2) setOnScrollListener(object : AbsListView.OnScrollListener {
+                override fun onScrollStateChanged(view: AbsListView, state: Int) {
+                    browsing = state != AbsListView.OnScrollListener.SCROLL_STATE_IDLE
+                    if (!browsing && logsPending && !view.canScrollVertically(-1)) ui.post(refreshLogs)
+                }
+                override fun onScroll(view: AbsListView, first: Int, visibleCount: Int, count: Int) = Unit
+            })
             setOnItemClickListener { _, _, pos, _ ->
                 when (val data = entries.getOrNull(pos)) {
                     is Rule -> editor(data)
@@ -409,13 +444,14 @@ class Main : Activity() {
             override fun afterTextChanged(s: android.text.Editable?) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
                 search = s.toString().trim().lowercase()
+                list.setSelection(0)
                 ui.removeCallbacks(refresh); ui.postDelayed(refresh, 150)
             }
         })
         bar.add(field, 48, 0, 1f)
         bar.add(CheckBox(this).apply {
             text = "仅拦截"; setTextColor(accent); isChecked = onlyBlocked
-            setOnCheckedChangeListener { _, yes -> onlyBlocked = yes; refreshPage() }
+            setOnCheckedChangeListener { _, yes -> onlyBlocked = yes; list.setSelection(0); refreshPage() }
         }, 48, 100)
         body.add(bar)
         body.add(logRange("点按记录添加规则") { refreshPage() }, gap = 6)
@@ -473,35 +509,42 @@ class Main : Activity() {
         empty.visibility = if (data.isEmpty()) View.VISIBLE else View.GONE
         (list.adapter as Rows).notifyDataSetChanged()
     }
-    private fun refreshPage() {
-        if (tab == 3) return
+    private fun refreshPage(live: Boolean = false) {
+        if (!visible || tab == 3) return
+        ui.removeCallbacks(refreshLogs)
         val token = ++revision
         if (tab == 2) {
             setRows(store.rules.entries, "还没有规则\n可以从日志中点选域名")
             return
         }
-        if (tab == 0) {
-            val state = LeafVpn.state
-            showProtection(state == LeafVpn.ON)
-            stateText.text = state
-            subtitle.text = when {
-                state == LeafVpn.RECOVERING -> "正在重新建立本地 DNS 连接"
-                state == LeafVpn.REVOKED -> "正在确认是否有其他 VPN 接管"
-                state == LeafVpn.PAUSED -> "其他 VPN 正在使用，断开后尝试恢复"
-                state == LeafVpn.CONSENT -> "系统需要再次确认本地 VPN 权限"
-                state == LeafVpn.ON && LeafVpn.privateDns -> "指定的私人 DNS 可能绕过本地规则"
-                state == LeafVpn.ON -> "只处理 DNS 查询，其他流量直连"
-                else -> "使用本地 VPN 拦截域名，记录保存在手机上"
-            }
-            power.text = when (state) {
-                LeafVpn.ON, LeafVpn.RECOVERING, LeafVpn.REVOKED -> "停止防护"
-                LeafVpn.PAUSED -> "停止等待"
-                LeafVpn.CONSENT -> "重新授权"
-                else -> "开启防护"
-            }
-            status.visibility = if (state == LeafVpn.CONSENT) View.VISIBLE else View.GONE
-            ruleCount.text = store.rules.entries.count { it.enabled }.toString()
+        if (tab == 0) updateProtection()
+        loadRows(token, live)
+    }
+
+    private fun updateProtection() {
+        val state = LeafVpn.state
+        showProtection(state == LeafVpn.ON)
+        stateText.text = state
+        subtitle.text = when {
+            state == LeafVpn.RECOVERING -> "正在重新建立本地 DNS 连接"
+            state == LeafVpn.REVOKED -> "正在确认是否有其他 VPN 接管"
+            state == LeafVpn.PAUSED -> "其他 VPN 正在使用，断开后尝试恢复"
+            state == LeafVpn.CONSENT -> "系统需要再次确认本地 VPN 权限"
+            state == LeafVpn.ON && LeafVpn.privateDns -> "指定的私人 DNS 可能绕过本地规则"
+            state == LeafVpn.ON -> "只处理 DNS 查询，其他流量直连"
+            else -> "使用本地 VPN 拦截域名，记录保存在手机上"
         }
+        power.text = when (state) {
+            LeafVpn.ON, LeafVpn.RECOVERING, LeafVpn.REVOKED -> "停止防护"
+            LeafVpn.PAUSED -> "停止等待"
+            LeafVpn.CONSENT -> "重新授权"
+            else -> "开启防护"
+        }
+        status.visibility = if (state == LeafVpn.CONSENT) View.VISIBLE else View.GONE
+        ruleCount.text = store.rules.enabledCount.toString()
+    }
+
+    private fun loadRows(token: Int, live: Boolean) {
         val limit = if (tab == 0) 12 else store.logLimit
         store.load(if (tab == 0) "" else search, tab == 1 && onlyBlocked, limit) { result ->
             runOnUiThread {
@@ -510,6 +553,11 @@ class Main : Activity() {
                     total.text = result.total.toString()
                     denied.text = result.blocked.toString()
                 }
+                if (live && (browsing || list.canScrollVertically(-1))) {
+                    logsPending = true
+                    return@runOnUiThread
+                }
+                if (live && result.rows == entries) return@runOnUiThread
                 setRows(result.rows,
                     if (tab == 0) "暂无查询记录\n开启防护后访问一个新网站" else "暂无匹配记录")
             }
@@ -520,40 +568,78 @@ class Main : Activity() {
         override fun getCount() = entries.size
         override fun getItem(position: Int) = entries[position]
         override fun getItemId(position: Int) = position.toLong()
+        override fun getViewTypeCount() = 2
+        override fun getItemViewType(position: Int) = if (entries[position] is Rule) 1 else 0
         override fun getView(position: Int, convert: View?, parent: ViewGroup): View {
-            val row = box(true).apply { round(surface); pad(13, 12) }
+            val data = entries[position]
+            val holder = convert?.tag as? EntryRow ?: EntryRow(data is Rule)
+            holder.bind(data)
+            return holder.row
+        }
+    }
+
+    private inner class EntryRow(rule: Boolean) {
+        val row = box(true).apply { round(surface); pad(13, 12) }
+        private val name = label("", 15, ink, true)
+        private val detail = label("", 12, muted)
+        private val switch = if (rule) Switch(this@Main).apply { isFocusable = false } else null
+        private val badge = if (rule) null else label("", 12, accent, true).apply { gravity = Gravity.CENTER }
+        private var current: Rule? = null
+
+        init {
+            row.tag = this
             val text = box()
+            text.add(name)
+            text.add(detail, gap = 4)
             row.add(text, -2, 0, 1f)
-            when (val data = entries[position]) {
+            if (switch != null) {
+                name.textSize = 16f
+                detail.textSize = 13f
+                switch.setOnCheckedChangeListener { _, enabled ->
+                    val old = current ?: return@setOnCheckedChangeListener
+                    if (old.enabled != enabled) {
+                        store.update(old, old.copy(enabled = enabled))
+                        refreshPage()
+                    }
+                }
+                row.add(switch, 48, 56)
+            } else row.add(requireNotNull(badge), 30, 60)
+        }
+
+        fun bind(data: Any) {
+            when (data) {
                 is Lookup -> {
-                    text.add(label(data.host, 15, ink, true))
+                    name.text = data.host
                     val type = when (data.type) { 1 -> "A"; 28 -> "AAAA"; 65 -> "HTTPS"; else -> "类型 " + data.type }
-                    text.add(label(times.format(Instant.ofEpochMilli(data.time)) + "   " + type + "   " +
-                        store.origin(data.uid).label, 12, muted), gap = 4)
-                    val tag = when {
+                    detail.text = times.format(Instant.ofEpochMilli(data.time)) + "   " + type + "   " +
+                        store.origin(data.uid).label
+                    val resultLabel = when {
                         data.denied -> "已拦截"
                         data.code == 0 -> "已放行"
                         data.code == 3 -> "无域名"
                         data.code == -1 -> "超时"
                         else -> "错误 " + data.code
                     }
-                    row.add(label(tag, 12, if (data.denied) alert else accent, true).apply {
-                        gravity = Gravity.CENTER; round(if (data.denied) palette.onAlert else tint, 10)
-                    }, 30, 60)
+                    requireNotNull(badge).apply {
+                        if (text != resultLabel) {
+                            text = resultLabel
+                            setTextColor(if (data.denied) alert else accent)
+                            round(if (data.denied) palette.onAlert else tint, 10)
+                        }
+                    }
                 }
                 is Rule -> {
-                    text.add(label(data.title(), 16, if (data.enabled) ink else muted, true))
-                    text.add(label((if (data.deny) "拦截" else "放行") + "  ·  " +
-                        data.pkg.ifEmpty { "所有应用" }, 13, if (data.deny) alert else accent), gap = 3)
-                    row.add(Switch(this@Main).apply {
-                        isFocusable = false; isChecked = data.enabled; contentDescription = data.host
-                        setOnCheckedChangeListener { _, on ->
-                            store.update(data, data.copy(enabled = on)); refreshPage()
-                        }
-                    }, 48, 56)
+                    name.text = data.title()
+                    name.setTextColor(if (data.enabled) ink else muted)
+                    detail.text = (if (data.deny) "拦截" else "放行") + "  ·  " + data.pkg.ifEmpty { "所有应用" }
+                    detail.setTextColor(if (data.deny) alert else accent)
+                    current = data
+                    requireNotNull(switch).apply {
+                        contentDescription = data.host
+                        isChecked = data.enabled
+                    }
                 }
             }
-            return row
         }
     }
 
@@ -857,6 +943,7 @@ class Main : Activity() {
         init {
             card.tag = this
             card.add(check)
+            card.setOnClickListener { check.toggle() }
             card.add(origin, gap = 3)
             card.add(action, gap = 4)
             card.add(reason, gap = 5)

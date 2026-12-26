@@ -169,7 +169,7 @@ class LeafVpn : VpnService() {
             has(it.value.first, NetworkCapabilities.NET_CAPABILITY_VALIDATED)
         }.thenByDescending { it.value.first?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true })
             .firstOrNull { it.value.second?.dnsServers?.isNotEmpty() == true }
-        upstream = Upstream(best?.key, best?.value?.second?.dnsServers.orEmpty())
+        upstream = Upstream(best?.key, best?.value?.second?.dnsServers.orEmpty().distinct().take(2))
         val strict = best?.value?.second?.privateDnsServerName != null
         if (strict != privateDns) { privateDns = strict; store.onChange?.invoke() }
     }
@@ -308,12 +308,12 @@ class LeafVpn : VpnService() {
     private fun answer(uid: Int, bytes: ByteArray, useTcp: Boolean): ByteArray? {
         val request = DnsPacket.readMessage(bytes) ?: return null
         val name = request.name ?: return null
-        val blocked = store.rules.match(name, store.origin(uid).names)?.deny == true
+        val blocked = store.rules.blocks(name) { store.origin(uid).names }
         val current = upstream
         val reply = when {
             blocked -> DnsPacket.errorReply(bytes, 3)
             !useTcp -> forward(bytes)
-            else -> current.servers.take(2).firstNotNullOfOrNull { server ->
+            else -> current.servers.firstNotNullOfOrNull { server ->
                 runCatching { tcp(server, current.network, bytes) }.getOrNull()
             }
         }
@@ -330,17 +330,16 @@ class LeafVpn : VpnService() {
 
     /**
      * The answer from the network's own DNS servers, over TCP when it did not fit in UDP. The query
-     * goes to the first two servers at once and the first answer is taken, so one server that does
-     * not answer (often an IPv6 one the network does not route) costs no time; it is sent once more
-     * when neither answered soon.
+     * goes to the primary first. A slow primary triggers the secondary, then the existing retry.
+     * Healthy lookups don't send a second copy over the network.
      */
     private fun forward(query: ByteArray): ByteArray? {
         val current = upstream
         val network = current.network
-        val targets = current.servers.take(2)
+        val targets = current.servers
         if (targets.isEmpty() || query.size < 12) return null
         val (server, reply) = runCatching { udp(targets, network, query) }.getOrNull() ?: return null
-        return if (DnsPacket.readMessage(reply)?.truncated == true)
+        return if (reply[2].toInt() and 0x02 != 0)
             runCatching { tcp(server, network, query) }.getOrNull() ?: reply else reply
     }
 
@@ -349,22 +348,39 @@ class LeafVpn : VpnService() {
         try {
             network?.bindSocket(socket)
             protect(socket)
-            fun send() = targets.forEach { runCatching { socket.send(DatagramPacket(query, query.size, it, 53)) } }
-            send()
+            fun send(server: InetAddress) = runCatching {
+                socket.send(DatagramPacket(query, query.size, server, 53))
+            }.isSuccess
+            val primarySent = send(targets.first())
+            val secondary = targets.getOrNull(1)
+            var fallbackSent = secondary == null || !primarySent
+            if (!primarySent && (secondary == null || !send(secondary))) return null
             val buffer = ByteArray(MAX_DNS)
-            val start = android.os.SystemClock.elapsedRealtime()
+            val start = SystemClock.elapsedRealtime()
             var resent = false
             while (true) {
-                val elapsed = android.os.SystemClock.elapsedRealtime() - start
+                val elapsed = SystemClock.elapsedRealtime() - start
                 if (elapsed >= UDP_TIMEOUT_MS) return null
-                if (!resent && elapsed >= RESEND_MS) { send(); resent = true }
-                socket.soTimeout = ((if (resent) UDP_TIMEOUT_MS else RESEND_MS) - elapsed).toInt().coerceAtLeast(1)
+                if (!fallbackSent && elapsed >= FALLBACK_MS) {
+                    fallbackSent = true
+                    secondary?.let { send(it) }
+                }
+                if (!resent && elapsed >= RESEND_MS) {
+                    targets.forEach { send(it) }
+                    resent = true
+                }
+                val deadline = when {
+                    !fallbackSent -> FALLBACK_MS
+                    !resent -> RESEND_MS
+                    else -> UDP_TIMEOUT_MS
+                }
+                socket.soTimeout = (deadline - elapsed).toInt().coerceAtLeast(1)
                 val packet = DatagramPacket(buffer, buffer.size)
                 try { socket.receive(packet) } catch (_: java.net.SocketTimeoutException) { continue }
                 // Only the answer to this query, from a server it was sent to.
                 if (packet.port != 53 || !isAnswerTo(query, buffer, packet.length)) continue
                 val from = packet.address
-                if (targets.none { it == from }) continue
+                if (from != targets.first() && !(fallbackSent && from == secondary)) continue
                 return from to buffer.copyOf(packet.length)
             }
         } finally {
@@ -453,6 +469,7 @@ class LeafVpn : VpnService() {
         private const val MAX_DNS = 4_096
         /** The resolver itself asks again after about 5 s; an answer later than this is of no use. */
         private const val UDP_TIMEOUT_MS = 4_000L
+        private const val FALLBACK_MS = 180L
         private const val RESEND_MS = 1_000L
         private const val TCP_TIMEOUT_MS = 3_000
         private const val MAX_IN_FLIGHT = 64

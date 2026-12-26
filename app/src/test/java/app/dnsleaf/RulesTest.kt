@@ -23,6 +23,15 @@ class RulesTest {
     @Test fun disabledDoesNotBlock() {
         assertNull(Rules(listOf(suffix.copy(enabled = false))).match("example.org", emptyList()))
     }
+    @Test fun onlyAppRulesNeedPackageResolution() {
+        val global = Rules(listOf(suffix, allow, specific.copy(enabled = false)))
+        assertTrue(global.blocks("a.example.org") { error("unexpected app lookup") })
+        assertFalse(global.blocks("help.example.org") { error("unexpected app lookup") })
+        assertTrue(rules.blocks("help.example.org") { listOf("sample.app") })
+        assertFalse(rules.blocks("help.example.org") { listOf("other.app") })
+        assertFalse(Rules(emptyList()).blocks("example.org") { error("unexpected app lookup") })
+    }
+
     @Test fun domainInput() {
         assertEquals("example.org", normalize(" ExAMPLe.ORG. "))
         assertTrue(runCatching { normalize("https://example.org/path") }.isFailure)

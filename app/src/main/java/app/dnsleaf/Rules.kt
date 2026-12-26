@@ -24,6 +24,15 @@ fun normalize(input: String): String {
 // Among matching rules prefer an app over all apps, then the most specific domain.
 class Rules(val entries: List<Rule>) {
     private val active = entries.filter { it.enabled }.sortedBy { it.suffix }.groupBy { it.host }
+    val enabledCount = entries.count { it.enabled }
+    @PublishedApi internal val hasAppRules = entries.any { it.enabled && it.pkg.isNotEmpty() }
+    private val hasSuffix = entries.any { it.enabled && it.suffix }
+
+    internal inline fun blocks(name: String, packages: () -> List<String>): Boolean {
+        if (enabledCount == 0) return false
+        return match(name, if (hasAppRules) packages() else emptyList())?.deny == true
+    }
+
     fun match(name: String, packages: List<String>): Rule? {
         val host = name.lowercase(Locale.ROOT).removeSuffix(".")
         var key = host
@@ -35,6 +44,7 @@ class Rules(val entries: List<Rule>) {
                     if (general == null) general = rule
                 } else if (packages.singleOrNull() == rule.pkg) return rule
             }
+            if (!hasSuffix || !hasAppRules && general != null) break
             key = key.substringAfter('.', "")
         }
         return general

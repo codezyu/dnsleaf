@@ -94,7 +94,7 @@ def wait_for_tunnel(address):
     raise AssertionError((address, addresses()))
 
 def probe():
-    packet = shell("sh /data/local/tmp/baleen-probe.sh")
+    packet = base64.b64decode(shell("sh /data/local/tmp/baleen-probe.sh | base64"))
     assert len(packet) >= 12 and packet[3] & 15 == 3, packet
 
 shell("appops set app.dnsleaf.test ACTIVATE_VPN allow")
