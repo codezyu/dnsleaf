@@ -37,7 +37,7 @@ import java.util.concurrent.TimeUnit
 class LeafVpn : VpnService() {
     private val main = Handler(Looper.getMainLooper())
     private val store by lazy { Store.get(this) }
-    private val prefs by lazy { getSharedPreferences("vpn", Context.MODE_PRIVATE) }
+    private val prefs by lazy { getSharedPreferences("vpn", MODE_PRIVATE) }
     private val other = mutableSetOf<Network>()
     private var wanted = false
     private var generation = 0
